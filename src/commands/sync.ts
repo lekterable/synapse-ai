@@ -305,8 +305,8 @@ const syncHandler: CommandHandler = async (input, flags) => {
     return
   }
 
-  const conflicts = actionable.filter((item) => item.hasConflict)
-  const nonConflicts = actionable.filter((item) => !item.hasConflict)
+  const conflicts = actionable.filter((item) => item.reason === 'conflict')
+  const nonConflicts = actionable.filter((item) => item.reason !== 'conflict')
   const conflictResolution = await resolveConflictSelection(
     conflicts,
     effectiveStrategy,

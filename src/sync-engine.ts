@@ -53,7 +53,6 @@ export type SyncPlanItem = {
   projectFilePath: string
   reason: SyncPlanReason
   needsSync: boolean
-  hasConflict: boolean
   projectExists: boolean
   link: boolean
 }
@@ -73,13 +72,6 @@ type AddTarget = {
   relativeFilePath: string
   projectFilePath: string
   destPath: string
-}
-
-const getMetadataEntry = (
-  record: Record<string, string>,
-  relativePath: string,
-): string | undefined => {
-  return record[relativePath]
 }
 
 const resolveProjectFilePath = (
@@ -124,7 +116,6 @@ const buildSyncPlanItem = async (
       projectFilePath,
       reason: 'missing-in-source',
       needsSync: false,
-      hasConflict: false,
       projectExists,
       link,
     }
@@ -137,7 +128,6 @@ const buildSyncPlanItem = async (
       projectFilePath,
       reason: 'ignored',
       needsSync: false,
-      hasConflict: false,
       projectExists,
       link,
     }
@@ -152,33 +142,30 @@ const buildSyncPlanItem = async (
       projectFilePath,
       reason: 'missing-in-project',
       needsSync: true,
-      hasConflict: false,
       projectExists: false,
       link,
     }
   }
 
   const projectHash = await hashOf(projectFilePath)
+  const storedHash = metadata.fileHashes[file]
+
   if (projectHash === sourceHash) {
-    const storedHash = getMetadataEntry(metadata.fileHashes, file)
     return {
       file,
       sourceFilePath: sourceFile.path,
       projectFilePath,
       reason: 'in-sync',
       needsSync: storedHash !== sourceHash,
-      hasConflict: false,
       projectExists: true,
       link,
     }
   }
 
-  const storedHash = getMetadataEntry(metadata.fileHashes, file)
   const hasConflict =
     storedHash !== undefined &&
     projectHash !== storedHash &&
-    sourceHash !== storedHash &&
-    projectHash !== sourceHash
+    sourceHash !== storedHash
 
   return {
     file,
@@ -186,7 +173,6 @@ const buildSyncPlanItem = async (
     projectFilePath,
     reason: hasConflict ? 'conflict' : 'changed',
     needsSync: true,
-    hasConflict,
     projectExists: true,
     link,
   }
@@ -466,7 +452,7 @@ export const detectConflicts = async (
         const projectExists = await (link ? entryExists : pathExists)(
           projectFilePath,
         )
-        const lastSync = getMetadataEntry(metadata.syncedFiles, file)
+        const lastSync = metadata.syncedFiles[file]
 
         if (!projectExists) {
           return {
@@ -480,7 +466,7 @@ export const detectConflicts = async (
           hashOf(projectFilePath),
           hashOf(sourceFilePath),
         ])
-        const storedHash = getMetadataEntry(metadata.fileHashes, file)
+        const storedHash = metadata.fileHashes[file]
 
         return {
           file,
