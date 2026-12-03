@@ -1,0 +1,6 @@
+#!/bin/sh
+# Lints each commit message with perfekt's shared commit rules
+if [ -x node_modules/.bin/perfekt ]; then
+  exec node_modules/.bin/perfekt lint --edit "$1"
+fi
+exec npx --yes perfekt@4 lint --edit "$1"

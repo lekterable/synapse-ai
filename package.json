@@ -42,7 +42,8 @@
     "release": "perfekt release new",
     "test": "pnpm -s build && vitest run",
     "typecheck": "tsc --noEmit",
-    "verify": "perfekt ci"
+    "verify": "perfekt ci",
+    "prepare": "git config core.hooksPath .githooks"
   },
   "dependencies": {
     "chalk": "5.6.2",

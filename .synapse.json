@@ -1,5 +1,10 @@
 {
   "version": 1,
-  "syncedFiles": {},
-  "fileHashes": {}
+  "scope": "perfekt",
+  "syncedFiles": {
+    ".githooks/commit-msg": "2026-12-03T02:40:05.547Z"
+  },
+  "fileHashes": {
+    ".githooks/commit-msg": "39351af6002cef654426647ab7c818b244a2affcfdefc49ee0a82843e4b221cd"
+  }
 }
