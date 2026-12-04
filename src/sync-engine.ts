@@ -1,4 +1,4 @@
-import { lstat, stat } from 'node:fs/promises'
+import { lstat, rm, stat } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
 import { pathExists } from 'fs-extra'
 import type { ConfigManager } from './config'
@@ -31,7 +31,12 @@ import {
   NestedProjectOwnershipError,
 } from './utils/project-root'
 
-export type FileStatus = 'in-sync' | 'out-of-sync' | 'missing' | 'new'
+export type FileStatus =
+  | 'in-sync'
+  | 'out-of-sync'
+  | 'missing'
+  | 'new'
+  | 'removed-in-source'
 export type ConflictStrategy = 'ask' | 'theirs' | 'ours' | 'skip'
 export type SyncPlanReason =
   | 'in-sync'
@@ -40,6 +45,7 @@ export type SyncPlanReason =
   | 'conflict'
   | 'ignored'
   | 'missing-in-source'
+  | 'removed-in-source'
 
 export type FileStatusInfo = {
   file: string
@@ -55,6 +61,7 @@ export type SyncPlanItem = {
   needsSync: boolean
   projectExists: boolean
   link: boolean
+  removedInSource?: boolean
 }
 
 type SyncAccumulator = {
@@ -90,6 +97,41 @@ const resolveProjectFilePath = (
   }
 }
 
+const omitKey = (
+  record: Record<string, string>,
+  keyToRemove: string,
+): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries(record).filter(([key]) => key !== keyToRemove),
+  )
+
+const matchesStoredHash = async (
+  projectFilePath: string,
+  storedHash: string | undefined,
+): Promise<boolean> => {
+  if (storedHash === undefined) {
+    return false
+  }
+
+  const stats = await lstat(projectFilePath)
+  if (stats.isDirectory()) {
+    return false
+  }
+
+  if (stats.isSymbolicLink()) {
+    if ((await getEntryHash(projectFilePath)) === storedHash) {
+      return true
+    }
+
+    const targetStats = await stat(projectFilePath).catch(() => undefined)
+    return targetStats?.isFile()
+      ? (await getFileHash(projectFilePath)) === storedHash
+      : false
+  }
+
+  return (await getFileHash(projectFilePath)) === storedHash
+}
+
 const buildSyncPlanItem = async (
   projectRoot: string,
   sourceRoot: string,
@@ -105,19 +147,71 @@ const buildSyncPlanItem = async (
   const sourceFile = await resolveEffectiveSourceFile(sourceRoot, file, scope)
   const sourceFilePath =
     sourceFile?.path ?? resolveSharedSourcePath(sourceRoot, file)
-  const link = sourceFile !== undefined && (await isLink(sourceFile.path))
+  const link =
+    sourceFile !== undefined
+      ? await isLink(sourceFile.path)
+      : await isLink(projectFilePath)
   const hashOf = link ? getEntryHash : getFileHash
   const projectExists = await (link ? entryExists : pathExists)(projectFilePath)
 
   if (!sourceFile) {
+    const tracked =
+      Object.hasOwn(metadata.fileHashes, file) ||
+      Object.hasOwn(metadata.syncedFiles, file)
+
+    if (!tracked) {
+      return {
+        file,
+        sourceFilePath,
+        projectFilePath,
+        reason: 'missing-in-source',
+        needsSync: false,
+        projectExists,
+        link,
+      }
+    }
+
+    if (await isIgnored(projectFilePath, projectRoot, configManager)) {
+      return {
+        file,
+        sourceFilePath,
+        projectFilePath,
+        reason: 'ignored',
+        needsSync: false,
+        projectExists,
+        link,
+        removedInSource: true,
+      }
+    }
+
+    const entryPresent = await entryExists(projectFilePath)
+    if (!entryPresent) {
+      return {
+        file,
+        sourceFilePath,
+        projectFilePath,
+        reason: 'removed-in-source',
+        needsSync: true,
+        projectExists: false,
+        link,
+        removedInSource: true,
+      }
+    }
+
+    const unmodified = await matchesStoredHash(
+      projectFilePath,
+      metadata.fileHashes[file],
+    )
+
     return {
       file,
       sourceFilePath,
       projectFilePath,
-      reason: 'missing-in-source',
-      needsSync: false,
-      projectExists,
+      reason: unmodified ? 'removed-in-source' : 'conflict',
+      needsSync: true,
+      projectExists: true,
       link,
+      removedInSource: true,
     }
   }
 
@@ -188,6 +282,8 @@ export const getStatusColor = (status: FileStatus): string => {
       return '✗'
     case 'new':
       return '➕'
+    case 'removed-in-source':
+      return '−'
   }
 }
 
@@ -201,9 +297,15 @@ export const buildSyncPlan = async (
   const metadata = configManager.getProjectMetadata()
   const targetFiles = targetFile
     ? [toProjectRelativePath(projectRoot, targetFile, fileBasePath)]
-    : (await listEffectiveSourceFiles(sourceRoot, metadata.scope)).map(
-        ({ file }) => file,
-      )
+    : [
+        ...new Set([
+          ...(await listEffectiveSourceFiles(sourceRoot, metadata.scope)).map(
+            ({ file }) => file,
+          ),
+          ...Object.keys(metadata.fileHashes),
+          ...Object.keys(metadata.syncedFiles),
+        ]),
+      ].sort((left, right) => left.localeCompare(right))
 
   return Promise.all(
     targetFiles.map((targetRelativePath) =>
@@ -247,6 +349,25 @@ const applySyncPlanItem = async (
   }
 
   try {
+    if (
+      item.reason === 'removed-in-source' ||
+      (item.reason === 'conflict' && item.removedInSource)
+    ) {
+      if (item.projectExists && (await entryExists(item.projectFilePath))) {
+        if (backupEnabled) {
+          await backupFile(item.projectFilePath, backupPath)
+        }
+
+        await rm(item.projectFilePath, { force: true })
+      }
+
+      return {
+        count: accumulator.count + 1,
+        syncedFiles: omitKey(accumulator.syncedFiles, item.file),
+        fileHashes: omitKey(accumulator.fileHashes, item.file),
+      }
+    }
+
     if (item.reason !== 'in-sync') {
       if (item.link) {
         await assertNoDirectory(item.projectFilePath)
@@ -435,46 +556,62 @@ export const detectConflicts = async (
   const sourceRoot = await ensureSourceDir(configManager)
   const metadata = configManager.getProjectMetadata()
   const sourceFiles = await listEffectiveSourceFiles(sourceRoot, metadata.scope)
+  const sourceFileMap = new Map(
+    sourceFiles.map((entry) => [entry.file, entry.path]),
+  )
+  const allFiles = [
+    ...new Set([
+      ...sourceFiles.map(({ file }) => file),
+      ...Object.keys(metadata.fileHashes),
+      ...Object.keys(metadata.syncedFiles),
+    ]),
+  ]
+
   const statuses = await Promise.all(
-    sourceFiles.map(
-      async ({
-        file,
-        path: sourceFilePath,
-      }): Promise<FileStatusInfo | undefined> => {
-        const { projectFilePath } = resolveProjectFilePath(projectRoot, file)
+    allFiles.map(async (file): Promise<FileStatusInfo | undefined> => {
+      const { projectFilePath } = resolveProjectFilePath(projectRoot, file)
 
-        if (await isIgnored(projectFilePath, projectRoot, configManager)) {
-          return undefined
-        }
+      if (await isIgnored(projectFilePath, projectRoot, configManager)) {
+        return undefined
+      }
 
-        const link = await isLink(sourceFilePath)
-        const hashOf = link ? getEntryHash : getFileHash
-        const projectExists = await (link ? entryExists : pathExists)(
-          projectFilePath,
-        )
-        const lastSync = metadata.syncedFiles[file]
+      const lastSync = metadata.syncedFiles[file]
+      const sourceFilePath = sourceFileMap.get(file)
 
-        if (!projectExists) {
-          return {
-            file,
-            status: 'missing',
-            lastSync,
-          }
-        }
-
-        const [projectHash, sourceHash] = await Promise.all([
-          hashOf(projectFilePath),
-          hashOf(sourceFilePath),
-        ])
-        const storedHash = metadata.fileHashes[file]
-
+      if (sourceFilePath === undefined) {
         return {
           file,
-          status: getDetectedStatus(storedHash, projectHash, sourceHash),
+          status: 'removed-in-source',
           lastSync,
         }
-      },
-    ),
+      }
+
+      const link = await isLink(sourceFilePath)
+      const hashOf = link ? getEntryHash : getFileHash
+      const projectExists = await (link ? entryExists : pathExists)(
+        projectFilePath,
+      )
+
+      if (!projectExists) {
+        return {
+          file,
+          status: 'missing',
+          lastSync,
+        }
+      }
+
+      const [projectHash, sourceHash] = await Promise.all([
+        hashOf(projectFilePath),
+        hashOf(sourceFilePath),
+      ])
+      const storedHash = metadata.fileHashes[file]
+
+      return {
+        file,
+        status: getDetectedStatus(storedHash, projectHash, sourceHash),
+        lastSync,
+      }
+    }),
   )
 
   return statuses

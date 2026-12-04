@@ -46,7 +46,9 @@ const cli = meow(
 	  --scope <name[,name]>   init: set the project scope; add, remove: target a scope
 	  --shared                add, remove: target the shared source root
 	  --repos <file>          blocks: repos from a projects.yaml-style list
-	  --json                  blocks report: print JSON for scripts
+	  --check                 status: exit 1 if any file is not in sync
+	  --all                   status: check all registered projects
+	  --json                  status, blocks check, blocks report: print JSON for scripts
 
 	Examples
 	  $ synapse init
@@ -57,7 +59,10 @@ const cli = meow(
 	  $ synapse doctor --yes
 	  $ synapse sync
 	  $ synapse sync --root apps/web --strategy theirs --yes
+	  $ synapse status --check --all
+	  $ synapse status --json
 	  $ synapse blocks check --repos ~/.config/projects.yaml
+	  $ synapse blocks check --json
 	  $ synapse blocks report --json
 `,
   {
@@ -97,6 +102,12 @@ const cli = meow(
       repos: {
         type: 'string',
       },
+      check: {
+        type: 'boolean',
+      },
+      all: {
+        type: 'boolean',
+      },
       json: {
         type: 'boolean',
       },
@@ -115,6 +126,8 @@ const parseCliFlags = (flags: Record<string, unknown>): CliFlags => {
     scope: typeof flags.scope === 'string' ? flags.scope : undefined,
     shared: flags.shared === true,
     repos: typeof flags.repos === 'string' ? flags.repos : undefined,
+    check: flags.check === true,
+    all: flags.all === true,
     json: flags.json === true,
   }
 }

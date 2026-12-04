@@ -133,8 +133,11 @@ In that setup:
 | `synapse sync --yes`                 | Apply sync without confirmation prompt                                     |
 | `synapse sync --strategy <mode>`     | Set conflict strategy (`ask`, `theirs`, `ours`, `skip`)                    |
 | `synapse status`                     | Show sync status of tracked files                                          |
+| `synapse status --check`             | Check sync status and exit 1 if any file is not in sync                    |
+| `synapse status --all`               | Check sync status across all registered projects                           |
+| `synapse status --json`              | Print sync status as JSON for scripts                                      |
 | `synapse diff <file>`                | Show diff between source and project version                               |
-| `synapse blocks [check]`             | Compare shared blocks inside files with their source; exits 1 on drift     |
+| `synapse blocks [check]`             | Compare shared blocks inside files with their source; exits 1 on drift (`--json` for scripts) |
 | `synapse blocks sync`                | Rewrite drifted blocks from source (`--dry-run` to preview)                |
 | `synapse blocks pull <file>`         | Make a file's blocks the new source                                        |
 | `synapse blocks report`              | Show which repo carries which block (`--json` for scripts); read only      |
@@ -161,6 +164,7 @@ synapse blocks pull CLAUDE.md
 
 # Which repos drifted (exit code 1 when any did, for scheduled checks)
 synapse blocks check --repos ~/.config/projects.yaml
+synapse blocks check --json
 
 # Bring them in line
 synapse blocks sync --repos ~/.config/projects.yaml
@@ -204,6 +208,8 @@ A repo without `.synapse.json`, without a scope, or with a scope Synapse can't r
 | ✓      | In sync                     |
 | ⚠      | Out of sync (local changes) |
 | ✗      | Missing in project          |
+| ➕     | New in project (untracked)  |
+| −      | Removed in source           |
 
 ## How It Works
 

@@ -1,5 +1,7 @@
+import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import chalk from 'chalk'
+import { createConfigManager } from '../config'
 import {
   getCommandFileBasePath,
   getMissingProjectErrorDetails,
@@ -20,6 +22,7 @@ import {
   type ConflictStrategy,
   detectConflicts,
   type FileStatus,
+  type FileStatusInfo,
   getStatusColor,
   type SyncPlanItem,
   type SyncPlanReason,
@@ -53,6 +56,7 @@ const REASON_LABELS: Record<SyncPlanReason, string> = {
   conflict: chalk.red('conflict'),
   ignored: chalk.dim('ignored'),
   'missing-in-source': chalk.red('missing in source'),
+  'removed-in-source': chalk.magenta('removed in source'),
 }
 
 const getReasonLabel = (reason: SyncPlanReason): string => REASON_LABELS[reason]
@@ -125,7 +129,9 @@ const resolveConflictSelection = async (
     async (resolutionPromise, conflictItem) => {
       const resolution = await resolutionPromise
       const overwrite = await confirm(
-        `Conflict in ${conflictItem.file}. Overwrite local changes with source version?`,
+        conflictItem.removedInSource
+          ? `Conflict in ${conflictItem.file}. File was modified locally and removed in source. Delete local file?`
+          : `Conflict in ${conflictItem.file}. Overwrite local changes with source version?`,
         false,
       )
 
@@ -181,8 +187,11 @@ const formatStatus = (status: FileStatus): string => {
     'out-of-sync': chalk.yellow,
     missing: chalk.red,
     new: chalk.blue,
+    'removed-in-source': chalk.magenta,
   }
-  return colors[status](symbol)
+  return status === 'removed-in-source'
+    ? colors[status](`${symbol} removed in source`)
+    : colors[status](symbol)
 }
 
 const formatDisplayPath = (filePath: string): string => {
@@ -527,20 +536,20 @@ const removeHandler: CommandHandler = async (input, flags) => {
   })
 }
 
-const statusHandler: CommandHandler = async (input, flags) => {
-  if (input.length > 0) {
-    showError({
-      problem: 'Too many arguments for status command',
-      reason: 'The status command does not accept positional arguments',
-      solution: 'Usage: synapse status [--root <path>]',
-    })
-    return
-  }
+type ProjectStatusReport = {
+  project: string
+  scope?: string
+  missing: boolean
+  ok: boolean
+  files: FileStatusInfo[]
+}
 
-  const context = resolveRequiredProjectContext(flags.root)
-  let statuses: Awaited<ReturnType<typeof detectConflicts>>
+const detectProjectStatuses = async (
+  projectRoot: string,
+  configManager: ReturnType<typeof createConfigManager>,
+): Promise<FileStatusInfo[]> => {
   try {
-    statuses = await detectConflicts(context.projectRoot, context.configManager)
+    return await detectConflicts(projectRoot, configManager)
   } catch (error) {
     if (error instanceof NestedProjectOwnershipError) {
       showNestedProjectOwnershipError(
@@ -550,6 +559,164 @@ const statusHandler: CommandHandler = async (input, flags) => {
     }
 
     throw error
+  }
+}
+
+const collectAllProjectStatuses = async (
+  projects: string[],
+): Promise<ProjectStatusReport[]> =>
+  Promise.all(
+    projects.map(async (projectRoot) => {
+      if (!existsSync(projectRoot)) {
+        return {
+          project: projectRoot,
+          missing: true,
+          ok: true,
+          files: [],
+        }
+      }
+
+      const configManager = createConfigManager(projectRoot)
+      if (!configManager.hasProjectMetadata()) {
+        return {
+          project: projectRoot,
+          missing: true,
+          ok: true,
+          files: [],
+        }
+      }
+
+      const metadata = configManager.getProjectMetadata()
+      const files = await detectProjectStatuses(projectRoot, configManager)
+      return {
+        project: projectRoot,
+        scope: metadata.scope,
+        missing: false,
+        ok: files.every((file) => file.status === 'in-sync'),
+        files,
+      }
+    }),
+  )
+
+const statusHandler: CommandHandler = async (input, flags) => {
+  if (input.length > 0) {
+    showError({
+      problem: 'Too many arguments for status command',
+      reason: 'The status command does not accept positional arguments',
+      solution:
+        'Usage: synapse status [--root <path>] [--check] [--all] [--json]',
+    })
+    return
+  }
+
+  if (flags.all && flags.root) {
+    showError({
+      problem: 'Cannot combine --all and --root',
+      reason: '--all checks every registered project, while --root targets one',
+      solution: 'Run with either --all or --root <path>, not both',
+    })
+    return
+  }
+
+  if (flags.all) {
+    const projects = createConfigManager().getGlobalConfig().projects
+    const reports = await collectAllProjectStatuses(projects)
+    const hasIssues = reports.some((report) => !report.ok)
+
+    if (flags.check && hasIssues) {
+      process.exitCode = 1
+    }
+
+    if (flags.json) {
+      print(
+        JSON.stringify(
+          {
+            ok: !hasIssues,
+            projects: reports,
+          },
+          undefined,
+          2,
+        ),
+      )
+      return
+    }
+
+    if (reports.length === 0) {
+      showWarning('No registered projects.')
+      return
+    }
+
+    const maxFileLength = Math.max(
+      ...reports.flatMap((report) =>
+        report.files.map((file) => file.file.length),
+      ),
+      20,
+    )
+    const padding = maxFileLength + 2
+
+    reports.forEach((report) => {
+      const label = formatDisplayPath(report.project)
+      if (report.missing) {
+        print(`${chalk.bold(label)}  ${chalk.red('(missing)')}`)
+        return
+      }
+
+      if (report.files.length === 0) {
+        print(`${chalk.bold(label)}  ${chalk.dim('(no tracked files)')}`)
+        return
+      }
+
+      const scopeSuffix = report.scope
+        ? chalk.dim(` (${formatScopeForDisplay(report.scope)})`)
+        : ''
+      print(`${chalk.bold(label)}${scopeSuffix}`)
+      report.files.forEach((file) => {
+        print(
+          `  ${file.file.padEnd(padding)}${formatStatus(file.status)}${
+            file.lastSync
+              ? `  ${new Date(file.lastSync).toLocaleDateString()}`
+              : '  Never'
+          }`,
+        )
+      })
+    })
+
+    const allFiles = reports.flatMap((report) => report.files)
+    const inSyncCount = allFiles.filter(
+      (file) => file.status === 'in-sync',
+    ).length
+    const issueCount = allFiles.length - inSyncCount
+    print(
+      `${inSyncCount} in sync, ${issueCount} out of sync across ${reports.length} project(s)`,
+    )
+    return
+  }
+
+  const context = resolveRequiredProjectContext(flags.root)
+  const statuses = await detectProjectStatuses(
+    context.projectRoot,
+    context.configManager,
+  )
+  const hasIssues = statuses.some((status) => status.status !== 'in-sync')
+
+  if (flags.check && hasIssues) {
+    process.exitCode = 1
+  }
+
+  if (flags.json) {
+    print(
+      JSON.stringify(
+        {
+          project: context.projectRoot,
+          scope: context.metadata.scope,
+          ok: !hasIssues,
+          files: statuses,
+        },
+        undefined,
+        2,
+      ),
+    )
+    return
   }
 
   if (statuses.length === 0) {
