@@ -353,7 +353,10 @@ describe('blocks', () => {
       mkdir(lib, { recursive: true }),
     ])
     await writeFile(join(app, 'CLAUDE.md'), doc('old rules'))
-    await writeFile(join(lib, 'AGENTS.md'), doc('new rules'))
+    await writeFile(
+      join(lib, 'AGENTS.md'),
+      `${doc('new rules')}<!-- synapse:extra -->\nlocal\n<!-- /synapse:extra -->\n`,
+    )
     const repos = join(root, 'projects.yaml')
     await writeFile(
       repos,
@@ -371,7 +374,7 @@ describe('blocks', () => {
     expect(before.stdout).toBe(stripVTControlCharacters(before.stdout))
     expect(JSON.parse(before.stdout)).toEqual({
       ok: false,
-      summary: { inSync: 1, drifted: 1, noSource: 0 },
+      summary: { inSync: 1, drifted: 1, noSource: 1 },
       states: [
         {
           repo: app,
@@ -385,6 +388,12 @@ describe('blocks', () => {
           name: 'conventions',
           state: 'in-sync',
         },
+        {
+          repo: lib,
+          file: join(lib, 'AGENTS.md'),
+          name: 'extra',
+          state: 'no-source',
+        },
       ],
     })
 
@@ -393,7 +402,7 @@ describe('blocks', () => {
     expect(after.status).toBe(0)
     expect(JSON.parse(after.stdout)).toEqual({
       ok: true,
-      summary: { inSync: 2, drifted: 0, noSource: 0 },
+      summary: { inSync: 2, drifted: 0, noSource: 1 },
       states: [
         {
           repo: app,
@@ -406,6 +415,12 @@ describe('blocks', () => {
           file: join(lib, 'AGENTS.md'),
           name: 'conventions',
           state: 'in-sync',
+        },
+        {
+          repo: lib,
+          file: join(lib, 'AGENTS.md'),
+          name: 'extra',
+          state: 'no-source',
         },
       ],
     })

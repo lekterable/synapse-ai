@@ -1,5 +1,6 @@
-import { lstat, rm, stat } from 'node:fs/promises'
-import { isAbsolute, resolve } from 'node:path'
+import { existsSync, lstatSync, realpathSync } from 'node:fs'
+import { lstat, realpath, rm, stat } from 'node:fs/promises'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { pathExists } from 'fs-extra'
 import type { ConfigManager } from './config'
 import {
@@ -15,11 +16,14 @@ import {
   listDirectoryFiles,
 } from './file-manager'
 import {
+  BLOCKS_DIRECTORY,
   ensureSourceDir,
   listEffectiveSourceFiles,
   resolveEffectiveSourceFile,
   resolveSharedSourcePath,
   resolveTargetSourcePath,
+  SCOPES_DIRECTORY,
+  type SourceFileLocation,
 } from './source'
 import {
   isSubPath,
@@ -28,6 +32,7 @@ import {
 } from './utils/paths'
 import {
   ensureProjectOwnsPath,
+  findNestedProjectRootForPath,
   NestedProjectOwnershipError,
 } from './utils/project-root'
 
@@ -81,6 +86,61 @@ type AddTarget = {
   destPath: string
 }
 
+const isReservedSourcePath = (relativeFilePath: string): boolean =>
+  [BLOCKS_DIRECTORY, SCOPES_DIRECTORY].some(
+    (directory) =>
+      relativeFilePath === directory ||
+      relativeFilePath.startsWith(`${directory}/`),
+  )
+
+const assertRealProjectOwnsPath = (
+  projectRoot: string,
+  relativeFilePath: string,
+  projectFilePath: string,
+): void => {
+  if (!existsSync(projectRoot)) return
+
+  const stopDir = resolve(projectRoot)
+  const realRoot = realpathSync(stopDir)
+
+  const checkAncestor = (dir: string, deepest: boolean): void => {
+    if (dir === stopDir) return
+    const exists = Boolean(lstatSync(dir, { throwIfNoEntry: false }))
+    if (exists) {
+      let realDir: string
+      try {
+        realDir = realpathSync(dir)
+      } catch {
+        throw new Error(
+          `Path resolves outside the project root: ${relativeFilePath}`,
+        )
+      }
+      if (!isSubPath(realRoot, realDir)) {
+        throw new Error(
+          `Path resolves outside the project root: ${relativeFilePath}`,
+        )
+      }
+      if (deepest) {
+        const nested = findNestedProjectRootForPath(
+          realRoot,
+          join(realDir, 'x'),
+        )
+        if (nested) {
+          throw new NestedProjectOwnershipError(
+            realRoot,
+            relativeFilePath,
+            nested,
+          )
+        }
+      }
+    }
+    const parent = dirname(dir)
+    if (parent !== dir) checkAncestor(parent, deepest && !exists)
+  }
+
+  checkAncestor(dirname(projectFilePath), true)
+}
+
 const resolveProjectFilePath = (
   projectRoot: string,
   relativeFilePath: string,
@@ -91,9 +151,12 @@ const resolveProjectFilePath = (
     throw new Error(`Invalid relative file path: ${relativeFilePath}`)
   }
 
+  const projectFilePath = ensureProjectOwnsPath(projectRoot, file)
+  assertRealProjectOwnsPath(projectRoot, file, projectFilePath)
+
   return {
     file,
-    projectFilePath: ensureProjectOwnsPath(projectRoot, file),
+    projectFilePath,
   }
 }
 
@@ -105,7 +168,47 @@ const omitKey = (
     Object.entries(record).filter(([key]) => key !== keyToRemove),
   )
 
+const isTrackedInMetadata = (
+  metadata: ReturnType<ConfigManager['getProjectMetadata']>,
+  file: string,
+): boolean =>
+  Object.hasOwn(metadata.fileHashes, file) ||
+  Object.hasOwn(metadata.syncedFiles, file)
+
+const collectTargetFiles = (
+  sourceFiles: SourceFileLocation[],
+  metadata: ReturnType<ConfigManager['getProjectMetadata']>,
+): string[] =>
+  [
+    ...new Set([
+      ...sourceFiles.map(({ file }) => file),
+      ...Object.keys(metadata.fileHashes),
+      ...Object.keys(metadata.syncedFiles),
+    ]),
+  ].sort((left, right) => left.localeCompare(right))
+
+const isSafeSymlinkTarget = async (
+  projectRoot: string,
+  projectFilePath: string,
+): Promise<boolean> => {
+  const [realProjectRoot, realTarget] = await Promise.all([
+    realpath(projectRoot).catch(() => undefined),
+    realpath(projectFilePath).catch(() => undefined),
+  ])
+
+  if (
+    !realProjectRoot ||
+    !realTarget ||
+    !isSubPath(realProjectRoot, realTarget)
+  ) {
+    return false
+  }
+
+  return findNestedProjectRootForPath(realProjectRoot, realTarget) === undefined
+}
+
 const matchesStoredHash = async (
+  projectRoot: string,
   projectFilePath: string,
   storedHash: string | undefined,
 ): Promise<boolean> => {
@@ -123,6 +226,10 @@ const matchesStoredHash = async (
       return true
     }
 
+    if (!(await isSafeSymlinkTarget(projectRoot, projectFilePath))) {
+      return false
+    }
+
     const targetStats = await stat(projectFilePath).catch(() => undefined)
     return targetStats?.isFile()
       ? (await getFileHash(projectFilePath)) === storedHash
@@ -132,6 +239,20 @@ const matchesStoredHash = async (
   return (await getFileHash(projectFilePath)) === storedHash
 }
 
+const resolveTargetedSourceFile = async (
+  sourceRoot: string,
+  file: string,
+  scope: string | undefined,
+): Promise<SourceFileLocation | undefined> => {
+  const candidate = await resolveEffectiveSourceFile(sourceRoot, file, scope)
+  if (!candidate || !(await isLink(candidate.path))) {
+    return candidate
+  }
+
+  const syncableFiles = await listEffectiveSourceFiles(sourceRoot, scope)
+  return syncableFiles.find((entry) => entry.file === file)
+}
+
 const buildSyncPlanItem = async (
   projectRoot: string,
   sourceRoot: string,
@@ -139,14 +260,24 @@ const buildSyncPlanItem = async (
   relativeFilePath: string,
   configManager: ConfigManager,
   metadata: ReturnType<ConfigManager['getProjectMetadata']>,
+  sourceFileMap?: Map<string, SourceFileLocation>,
 ): Promise<SyncPlanItem> => {
   const { file, projectFilePath } = resolveProjectFilePath(
     projectRoot,
     relativeFilePath,
   )
-  const sourceFile = await resolveEffectiveSourceFile(sourceRoot, file, scope)
+  const tracked = isTrackedInMetadata(metadata, file)
+  const reservedTrackedOrphan = tracked && isReservedSourcePath(file)
+  const sourceFile = reservedTrackedOrphan
+    ? undefined
+    : sourceFileMap
+      ? sourceFileMap.get(file)
+      : await resolveTargetedSourceFile(sourceRoot, file, scope)
   const sourceFilePath =
-    sourceFile?.path ?? resolveSharedSourcePath(sourceRoot, file)
+    sourceFile?.path ??
+    (reservedTrackedOrphan
+      ? join(sourceRoot, file)
+      : resolveSharedSourcePath(sourceRoot, file))
   const link =
     sourceFile !== undefined
       ? await isLink(sourceFile.path)
@@ -155,10 +286,6 @@ const buildSyncPlanItem = async (
   const projectExists = await (link ? entryExists : pathExists)(projectFilePath)
 
   if (!sourceFile) {
-    const tracked =
-      Object.hasOwn(metadata.fileHashes, file) ||
-      Object.hasOwn(metadata.syncedFiles, file)
-
     if (!tracked) {
       return {
         file,
@@ -184,8 +311,7 @@ const buildSyncPlanItem = async (
       }
     }
 
-    const entryPresent = await entryExists(projectFilePath)
-    if (!entryPresent) {
+    if (!projectExists) {
       return {
         file,
         sourceFilePath,
@@ -199,6 +325,7 @@ const buildSyncPlanItem = async (
     }
 
     const unmodified = await matchesStoredHash(
+      projectRoot,
       projectFilePath,
       metadata.fileHashes[file],
     )
@@ -272,7 +399,7 @@ const buildSyncPlanItem = async (
   }
 }
 
-export const getStatusColor = (status: FileStatus): string => {
+export const getStatusSymbol = (status: FileStatus): string => {
   switch (status) {
     case 'in-sync':
       return '✓'
@@ -295,17 +422,28 @@ export const buildSyncPlan = async (
 ): Promise<SyncPlanItem[]> => {
   const sourceRoot = await ensureSourceDir(configManager)
   const metadata = configManager.getProjectMetadata()
-  const targetFiles = targetFile
-    ? [toProjectRelativePath(projectRoot, targetFile, fileBasePath)]
-    : [
-        ...new Set([
-          ...(await listEffectiveSourceFiles(sourceRoot, metadata.scope)).map(
-            ({ file }) => file,
-          ),
-          ...Object.keys(metadata.fileHashes),
-          ...Object.keys(metadata.syncedFiles),
-        ]),
-      ].sort((left, right) => left.localeCompare(right))
+
+  if (targetFile) {
+    const targetRelativePath = toProjectRelativePath(
+      projectRoot,
+      targetFile,
+      fileBasePath,
+    )
+    return [
+      await buildSyncPlanItem(
+        projectRoot,
+        sourceRoot,
+        metadata.scope,
+        targetRelativePath,
+        configManager,
+        metadata,
+      ),
+    ]
+  }
+
+  const sourceFiles = await listEffectiveSourceFiles(sourceRoot, metadata.scope)
+  const sourceFileMap = new Map(sourceFiles.map((entry) => [entry.file, entry]))
+  const targetFiles = collectTargetFiles(sourceFiles, metadata)
 
   return Promise.all(
     targetFiles.map((targetRelativePath) =>
@@ -316,6 +454,7 @@ export const buildSyncPlan = async (
         targetRelativePath,
         configManager,
         metadata,
+        sourceFileMap,
       ),
     ),
   )
@@ -354,6 +493,15 @@ const applySyncPlanItem = async (
       (item.reason === 'conflict' && item.removedInSource)
     ) {
       if (item.projectExists && (await entryExists(item.projectFilePath))) {
+        const existingStats = await lstat(item.projectFilePath).catch(
+          () => undefined,
+        )
+        if (existingStats?.isDirectory()) {
+          throw new Error(
+            'a directory is in the way; move or remove it manually',
+          )
+        }
+
         if (backupEnabled) {
           await backupFile(item.projectFilePath, backupPath)
         }
@@ -559,13 +707,7 @@ export const detectConflicts = async (
   const sourceFileMap = new Map(
     sourceFiles.map((entry) => [entry.file, entry.path]),
   )
-  const allFiles = [
-    ...new Set([
-      ...sourceFiles.map(({ file }) => file),
-      ...Object.keys(metadata.fileHashes),
-      ...Object.keys(metadata.syncedFiles),
-    ]),
-  ]
+  const allFiles = collectTargetFiles(sourceFiles, metadata)
 
   const statuses = await Promise.all(
     allFiles.map(async (file): Promise<FileStatusInfo | undefined> => {

@@ -26,8 +26,10 @@ const cli = meow(
 	  doctor           Run AI instruction checks for the current project
 	  add <path>       Add a project file or directory to source storage
 	  remove <path>    Remove a file or directory from source storage
-	  sync [file]      Sync all tracked files or one file from source
-	  status           Show sync status of tracked files
+	  sync [file]      Sync tracked files or prune unmodified files removed from
+	                   source; exits 1 on unresolved non-interactive conflicts
+	  status           Show sync status of tracked files; exits 0 unless --check
+	                   finds non-in-sync files or an error occurs
 	  diff <file>      Show diff between source and project version
 	  blocks [action]  Shared blocks inside files:
 	                     check (default)  compare with the source; exits 1 on drift
@@ -46,8 +48,8 @@ const cli = meow(
 	  --scope <name[,name]>   init: set the project scope; add, remove: target a scope
 	  --shared                add, remove: target the shared source root
 	  --repos <file>          blocks: repos from a projects.yaml-style list
-	  --check                 status: exit 1 if any file is not in sync
-	  --all                   status: check all registered projects
+	  --check                 status: exit 1 if any active file is not in-sync or errors
+	  --all                   status: show all registered projects (cannot combine with --root)
 	  --json                  status, blocks check, blocks report: print JSON for scripts
 
 	Examples

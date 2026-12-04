@@ -42,7 +42,7 @@ This is the default model:
 - `synapse remove <path>` removes that file or directory from the selected source layer
 - `synapse doctor` runs AI-focused project checks and can scaffold editable checks on first run
 - `synapse prune` removes stale registered projects whose path or `.synapse.json` is missing
-- `synapse sync` pulls shared files into another initialized project
+- `synapse sync` pulls shared files into another initialized project and removes unmodified tracked files deleted from source
 
 If you want to stop managing a file or directory from source storage later:
 
@@ -127,15 +127,15 @@ In that setup:
 | `synapse remove <path>`              | Remove a file or directory from source storage                             |
 | `synapse remove <path> --shared`     | Remove a file or directory from the shared source root                     |
 | `synapse remove <path> --scope <x>`  | Remove a file or directory from a specific scope or scope combination      |
-| `synapse sync`                       | Preview and sync tracked files from source to the current project          |
+| `synapse sync`                       | Preview and sync tracked files (and remove unmodified files deleted from source) |
 | `synapse sync <file>`                | Preview and sync one file                                                  |
 | `synapse sync --dry-run`             | Show sync plan without applying changes                                    |
 | `synapse sync --yes`                 | Apply sync without confirmation prompt                                     |
 | `synapse sync --strategy <mode>`     | Set conflict strategy (`ask`, `theirs`, `ours`, `skip`)                    |
-| `synapse status`                     | Show sync status of tracked files                                          |
-| `synapse status --check`             | Check sync status and exit 1 if any file is not in sync                    |
-| `synapse status --all`               | Check sync status across all registered projects                           |
-| `synapse status --json`              | Print sync status as JSON for scripts                                      |
+| `synapse status`                     | Show sync status of tracked files (exits 0; fails on error)                |
+| `synapse status --check`             | Check sync status and exit 1 if any active file is not `in-sync` or errors |
+| `synapse status --all`               | Show sync status across all registered projects (cannot combine with `--root`) |
+| `synapse status --json`              | Print sync status as JSON for scripts (combines with `--check` and `--all`) |
 | `synapse diff <file>`                | Show diff between source and project version                               |
 | `synapse blocks [check]`             | Compare shared blocks inside files with their source; exits 1 on drift (`--json` for scripts) |
 | `synapse blocks sync`                | Rewrite drifted blocks from source (`--dry-run` to preview)                |
@@ -173,6 +173,16 @@ synapse blocks sync --repos ~/.config/projects.yaml
 synapse blocks report --json
 ```
 
+`synapse blocks check --json` prints the check summary and every marked block state (`in-sync`, `drifted`, or `no-source`). It exits 1 when `drifted > 0` (`ok: false`), and exits 0 (`ok: true`) when every sourced block is `in-sync` even if `noSource > 0`:
+
+```json
+{
+  "ok": false,
+  "summary": { "inSync": 1, "drifted": 1, "noSource": 0 },
+  "states": [{ "repo": "/path/app", "file": "/path/app/CLAUDE.md", "name": "conventions", "state": "drifted" }]
+}
+```
+
 `synapse blocks report` lists every block in the source, shared or scoped, and says for each repo whether it carries it:
 
 - `yes`: in sync in every file that carries it
@@ -203,13 +213,28 @@ A repo without `.synapse.json`, without a scope, or with a scope Synapse can't r
 
 ## Status Symbols
 
-| Symbol | Meaning                     |
-| ------ | --------------------------- |
-| ✓      | In sync                     |
-| ⚠      | Out of sync (local changes) |
-| ✗      | Missing in project          |
-| ➕     | New in project (untracked)  |
-| −      | Removed in source           |
+| Symbol | Meaning                                              |
+| ------ | ---------------------------------------------------- |
+| ✓      | In sync                                              |
+| ⚠      | Out of sync (local changes)                          |
+| ✗      | Missing in project                                   |
+| ➕     | New in project (untracked)                           |
+| −      | Removed in source (shown as `− removed in source`)   |
+
+`synapse status` exits 0 unless `--check` is passed (which exits 1 when any file is not `in-sync` or a registered project fails to check) or a command error occurs (`--all` and `--root` cannot be combined). Under `--all`, missing registered directories or projects without `.synapse.json` report `missing: true, ok: true, files: []` and do not fail `--check`, while a project with an invalid config or nested ownership error reports `ok: false` and `error` without stopping other projects.
+
+With `--json`, `synapse status` emits ANSI-free JSON:
+
+```json
+{
+  "project": "/path/app",
+  "scope": "web",
+  "ok": false,
+  "files": [{ "file": "AGENTS.md", "status": "removed-in-source", "lastSync": "2026-01-01T00:00:00.000Z" }]
+}
+```
+
+With `--all --json`, `projects` lists each registered project (`{ "project", "scope"?, "missing", "ok", "error"?, "files" }`) alongside a top-level `ok` boolean.
 
 ## How It Works
 
@@ -230,9 +255,10 @@ A repo without `.synapse.json`, without a scope, or with a scope Synapse can't r
 - scoped: `source/scopes/mobile/.cursorrules`
 
 11. `synapse sync` shows a sync plan and asks for confirmation before applying changes
-12. Before overwriting, backups are created in `~/.synapse/backups/`
+12. Before overwriting or removing files, backups are created in `~/.synapse/backups/`
 13. SHA256 hashes detect conflicts between source and local versions
-14. A symlink in the source syncs as the same symlink, so one skill can live in `.agents/skills/<name>/` with `.claude/skills/<name>` linking to it. The link must be relative and point at something that exists in the same layer (shared or one scope); a link to another link syncs only when that link does too. Other links are skipped with a warning, and a synced link never replaces a real directory in a project. Files keep their old behaviour: a project link to a file is compared by the file's content. `synapse add` stores what a link points to, not the link, so create links in the source by hand
+14. A tracked file removed from source (and not ignored) shows as `removed-in-source`. During `synapse sync`, absent or unmodified orphans matching their stored hash are backed up (if present) and removed, and their `.synapse.json` entry is pruned; locally modified orphans (or entries without a stored hash) are flagged as `conflict`, preserved by `--strategy ours`/`skip` and non-interactive runs without `--yes`, and backed up before removal under `--strategy theirs` or `--yes`
+15. A symlink in the source syncs as the same symlink, so one skill can live in `.agents/skills/<name>/` with `.claude/skills/<name>` linking to it. The link must be relative and point at something that exists in the same layer (shared or one scope); a link to another link syncs only when that link does too. Other links are skipped with a warning, and a synced link never replaces a real directory in a project. Files keep their old behaviour: a project link to a file is compared by the file's content. `synapse add` stores what a link points to, not the link, so create links in the source by hand
 
 ## Shared vs Scoped
 

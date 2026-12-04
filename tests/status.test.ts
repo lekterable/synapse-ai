@@ -28,8 +28,15 @@ import {
 
 const cliPath = join(process.cwd(), 'dist', 'cli.js')
 
+const SYNC_TIME = '2026-01-01T00:00:00.000Z'
+
 const sha256 = (value: string): string =>
   createHash('sha256').update(value).digest('hex')
+
+const synced = (files: string[]): Record<string, string> =>
+  Object.fromEntries(files.map((file) => [file, SYNC_TIME]))
+
+type Sandbox = Awaited<ReturnType<typeof createSandbox>>
 
 const createSandbox = async () => {
   const root = await mkdtemp(join(tmpdir(), 'synapse-status-test-'))
@@ -46,32 +53,28 @@ const createSandbox = async () => {
 
 const createTestConfigManager = (
   projectRoot: string,
-  sourceRoot: string,
-  backupRoot: string,
+  sandbox: Sandbox,
   ignoredPatterns: string[] = [],
 ): ConfigManager => {
   const metadataPath = join(projectRoot, '.synapse.json')
   let globalConfig: GlobalConfig = {
-    sourcePath: sourceRoot,
+    sourcePath: sandbox.sourceRoot,
     backupEnabled: true,
-    backupPath: backupRoot,
+    backupPath: sandbox.backupRoot,
     ignoredPatterns,
     projects: [projectRoot],
   }
 
-  const getProjectMetadata = (): ProjectMetadata => {
-    if (!existsSync(metadataPath)) {
-      return {
-        version: 1,
-        scope: undefined,
-        syncedFiles: {},
-        fileHashes: {},
-        doctor: { initialized: false },
-      }
-    }
-
-    return JSON.parse(readFileSync(metadataPath, 'utf-8')) as ProjectMetadata
-  }
+  const getProjectMetadata = (): ProjectMetadata =>
+    existsSync(metadataPath)
+      ? (JSON.parse(readFileSync(metadataPath, 'utf-8')) as ProjectMetadata)
+      : {
+          version: 1,
+          scope: undefined,
+          syncedFiles: {},
+          fileHashes: {},
+          doctor: { initialized: false },
+        }
 
   return {
     getGlobalConfig: () => globalConfig,
@@ -88,11 +91,9 @@ const createTestConfigManager = (
       )
     },
     hasProjectMetadata: () => existsSync(metadataPath),
-    deleteProjectMetadata: () => {
-      rmSync(metadataPath, { force: true })
-    },
-    getSourcePath: () => sourceRoot,
-    getBackupPath: () => backupRoot,
+    deleteProjectMetadata: () => rmSync(metadataPath, { force: true }),
+    getSourcePath: () => sandbox.sourceRoot,
+    getBackupPath: () => sandbox.backupRoot,
   }
 }
 
@@ -104,41 +105,26 @@ const writeText = async (filePath: string, content: string): Promise<void> => {
 const writeGlobalConfig = async (
   home: string,
   projects: string[],
-): Promise<void> => {
-  await writeText(
+): Promise<void> =>
+  writeText(
     join(home, '.config', 'synapse', 'config.json'),
-    `${JSON.stringify(
-      {
-        sourcePath: join(home, '.synapse', 'source'),
-        backupEnabled: true,
-        backupPath: join(home, '.synapse', 'backups'),
-        ignoredPatterns: [],
-        projects,
-      },
-      undefined,
-      2,
-    )}\n`,
+    `${JSON.stringify({
+      sourcePath: join(home, '.synapse', 'source'),
+      backupEnabled: true,
+      backupPath: join(home, '.synapse', 'backups'),
+      ignoredPatterns: [],
+      projects,
+    })}\n`,
   )
-}
 
 const writeProjectMetadata = async (
   projectRoot: string,
   metadata: Partial<ProjectMetadata>,
-): Promise<void> => {
-  await writeText(
+): Promise<void> =>
+  writeText(
     join(projectRoot, '.synapse.json'),
-    `${JSON.stringify(
-      {
-        version: 1,
-        syncedFiles: {},
-        fileHashes: {},
-        ...metadata,
-      },
-      undefined,
-      2,
-    )}\n`,
+    `${JSON.stringify({ version: 1, syncedFiles: {}, fileHashes: {}, ...metadata })}\n`,
   )
-}
 
 const runCli = (
   cwd: string,
@@ -166,11 +152,7 @@ describe('removed-in-source orphans', () => {
     await writeText(join(sandbox.sourceRoot, 'keep.md'), 'keep-content\n')
     await mkdir(projectRoot, { recursive: true })
 
-    const configManager = createTestConfigManager(
-      projectRoot,
-      sandbox.sourceRoot,
-      sandbox.backupRoot,
-    )
+    const configManager = createTestConfigManager(projectRoot, sandbox)
     configManager.setProjectMetadata({
       version: 1,
       syncedFiles: {},
@@ -179,20 +161,15 @@ describe('removed-in-source orphans', () => {
 
     const initialPlan = await buildSyncPlan(projectRoot, configManager)
     expect(await applySyncPlan(initialPlan, configManager)).toBe(2)
-
     await rm(join(sandbox.sourceRoot, 'AGENTS.md'))
 
-    const statuses = await detectConflicts(projectRoot, configManager)
-    expect(statuses).toEqual([
+    expect(await detectConflicts(projectRoot, configManager)).toEqual([
       expect.objectContaining({
         file: 'AGENTS.md',
         status: 'removed-in-source',
         lastSync: expect.any(String),
       }),
-      expect.objectContaining({
-        file: 'keep.md',
-        status: 'in-sync',
-      }),
+      expect.objectContaining({ file: 'keep.md', status: 'in-sync' }),
     ])
 
     const cleanupPlan = await buildSyncPlan(projectRoot, configManager)
@@ -213,7 +190,6 @@ describe('removed-in-source orphans', () => {
     )
 
     expect(await applySyncPlan(cleanupPlan, configManager)).toBe(1)
-
     await expect(
       readFile(join(projectRoot, 'AGENTS.md'), 'utf-8'),
     ).rejects.toThrow()
@@ -245,27 +221,15 @@ describe('removed-in-source orphans', () => {
     await writeText(join(projectRoot, 'AGENTS.md'), 'local-edits\n')
     await writeGlobalConfig(sandbox.home, [projectRoot])
     await writeProjectMetadata(projectRoot, {
-      syncedFiles: { 'AGENTS.md': '2026-01-01T00:00:00.000Z' },
+      syncedFiles: synced(['AGENTS.md']),
       fileHashes: { 'AGENTS.md': sha256('original-content\n') },
     })
 
-    const configManager = createTestConfigManager(
-      projectRoot,
-      sandbox.sourceRoot,
-      sandbox.backupRoot,
-    )
-
-    const statuses = await detectConflicts(projectRoot, configManager)
-    expect(statuses).toEqual([
-      {
-        file: 'AGENTS.md',
-        status: 'removed-in-source',
-        lastSync: '2026-01-01T00:00:00.000Z',
-      },
+    const configManager = createTestConfigManager(projectRoot, sandbox)
+    expect(await detectConflicts(projectRoot, configManager)).toEqual([
+      { file: 'AGENTS.md', status: 'removed-in-source', lastSync: SYNC_TIME },
     ])
-
-    const plan = await buildSyncPlan(projectRoot, configManager)
-    expect(plan).toEqual([
+    expect(await buildSyncPlan(projectRoot, configManager)).toEqual([
       expect.objectContaining({
         file: 'AGENTS.md',
         reason: 'conflict',
@@ -325,23 +289,15 @@ describe('removed-in-source orphans', () => {
     const sandbox = await createSandbox()
     const projectRoot = join(sandbox.root, 'project')
     await mkdir(projectRoot, { recursive: true })
-    const configManager = createTestConfigManager(
-      projectRoot,
-      sandbox.sourceRoot,
-      sandbox.backupRoot,
-    )
+    const configManager = createTestConfigManager(projectRoot, sandbox)
     configManager.setProjectMetadata({
       version: 1,
-      syncedFiles: { 'gone.md': '2026-01-01T00:00:00.000Z' },
+      syncedFiles: synced(['gone.md']),
       fileHashes: { 'gone.md': sha256('old\n') },
     })
 
     expect(await detectConflicts(projectRoot, configManager)).toEqual([
-      {
-        file: 'gone.md',
-        status: 'removed-in-source',
-        lastSync: '2026-01-01T00:00:00.000Z',
-      },
+      { file: 'gone.md', status: 'removed-in-source', lastSync: SYNC_TIME },
     ])
 
     const plan = await buildSyncPlan(projectRoot, configManager)
@@ -365,14 +321,10 @@ describe('removed-in-source orphans', () => {
     const sandbox = await createSandbox()
     const projectRoot = join(sandbox.root, 'project')
     await writeText(join(projectRoot, 'debug.log'), 'logs\n')
-    const configManager = createTestConfigManager(
-      projectRoot,
-      sandbox.sourceRoot,
-      sandbox.backupRoot,
-    )
+    const configManager = createTestConfigManager(projectRoot, sandbox)
     configManager.setProjectMetadata({
       version: 1,
-      syncedFiles: { 'debug.log': '2026-01-01T00:00:00.000Z' },
+      syncedFiles: synced(['debug.log']),
       fileHashes: { 'debug.log': sha256('logs\n') },
     })
 
@@ -389,23 +341,22 @@ describe('removed-in-source orphans', () => {
   it('should remove an unmodified symlink orphan and treat a retargeted symlink as a conflict', async () => {
     const sandbox = await createSandbox()
     const projectRoot = join(sandbox.root, 'project')
-    await mkdir(projectRoot, { recursive: true })
+    await writeText(join(projectRoot, 'target-file.md'), 'file-content\n')
     await symlink('target-a.md', join(projectRoot, 'clean-link.md'))
     await symlink('target-edited.md', join(projectRoot, 'dirty-link.md'))
-    const configManager = createTestConfigManager(
-      projectRoot,
-      sandbox.sourceRoot,
-      sandbox.backupRoot,
-    )
+    await symlink('target-file.md', join(projectRoot, 'content-link.md'))
+    const configManager = createTestConfigManager(projectRoot, sandbox)
     configManager.setProjectMetadata({
       version: 1,
-      syncedFiles: {
-        'clean-link.md': '2026-01-01T00:00:00.000Z',
-        'dirty-link.md': '2026-01-01T00:00:00.000Z',
-      },
+      syncedFiles: synced([
+        'clean-link.md',
+        'dirty-link.md',
+        'content-link.md',
+      ]),
       fileHashes: {
         'clean-link.md': sha256('symlink:target-a.md'),
         'dirty-link.md': sha256('symlink:target-b.md'),
+        'content-link.md': sha256('file-content\n'),
       },
     })
 
@@ -416,24 +367,229 @@ describe('removed-in-source orphans', () => {
         reason: 'removed-in-source',
         needsSync: true,
         projectExists: true,
+        link: true,
+      }),
+      expect.objectContaining({
+        file: 'content-link.md',
+        reason: 'removed-in-source',
+        needsSync: true,
+        projectExists: true,
+        link: true,
       }),
       expect.objectContaining({
         file: 'dirty-link.md',
         reason: 'conflict',
         needsSync: true,
         projectExists: true,
+        link: true,
         removedInSource: true,
       }),
     ])
 
-    const nonConflictPlan = plan.filter((item) => item.reason !== 'conflict')
-    expect(await applySyncPlan(nonConflictPlan, configManager)).toBe(1)
+    expect(
+      await applySyncPlan(
+        plan.filter((item) => item.reason !== 'conflict'),
+        configManager,
+      ),
+    ).toBe(2)
     await expect(lstat(join(projectRoot, 'clean-link.md'))).rejects.toThrow()
+    await expect(lstat(join(projectRoot, 'content-link.md'))).rejects.toThrow()
     expect(
       (await lstat(join(projectRoot, 'dirty-link.md'))).isSymbolicLink(),
     ).toBe(true)
   })
+
+  it('should render removed in source in CLI sync --dry-run and prune unmodified orphans via sync --yes', async () => {
+    const sandbox = await createSandbox()
+    const projectRoot = join(sandbox.root, 'project')
+    await writeText(join(projectRoot, 'orphan.md'), 'orphan\n')
+    await writeGlobalConfig(sandbox.home, [projectRoot])
+    await writeProjectMetadata(projectRoot, {
+      syncedFiles: synced(['orphan.md']),
+      fileHashes: { 'orphan.md': sha256('orphan\n') },
+    })
+
+    const dryRun = runCli(projectRoot, sandbox.home, ['sync', '--dry-run'])
+    expect(dryRun.status).toBe(0)
+    expect(stripVTControlCharacters(dryRun.stdout)).toMatch(
+      /orphan\.md\s+removed in source/,
+    )
+    expect(runCli(projectRoot, sandbox.home, ['sync', '--yes']).status).toBe(0)
+    await expect(
+      readFile(join(projectRoot, 'orphan.md'), 'utf-8'),
+    ).rejects.toThrow()
+  })
+
+  it('should handle syncedFiles-only, reserved-namespace, directory, and escaping-symlink orphans safely', async () => {
+    const sandbox = await createSandbox()
+    const syncProject = join(sandbox.root, 'sync-proj')
+    const configManager = createTestConfigManager(syncProject, sandbox)
+    await writeText(join(syncProject, 'legacy.md'), 'keep-me\n')
+    await writeText(
+      join(syncProject, 'blocks', 'code-conventions.md'),
+      'old-block\n',
+    )
+    await writeText(join(sandbox.home, 'outside.md'), 'outside\n')
+    await symlink('../outside.md', join(sandbox.sourceRoot, 'escape.md'))
+    await writeText(join(syncProject, 'escape.md'), 'old-safe\n')
+    configManager.setProjectMetadata({
+      version: 1,
+      syncedFiles: synced([
+        'legacy.md',
+        'gone-legacy.md',
+        'blocks/code-conventions.md',
+        'escape.md',
+      ]),
+      fileHashes: {
+        'blocks/code-conventions.md': sha256('old-block\n'),
+        'escape.md': sha256('old-safe\n'),
+      },
+    })
+
+    const statuses = await detectConflicts(syncProject, configManager)
+    expect(statuses.map((item) => [item.file, item.status])).toEqual([
+      ['blocks/code-conventions.md', 'removed-in-source'],
+      ['escape.md', 'removed-in-source'],
+      ['gone-legacy.md', 'removed-in-source'],
+      ['legacy.md', 'removed-in-source'],
+    ])
+    const fullPlan = await buildSyncPlan(syncProject, configManager)
+    expect(
+      fullPlan.map((item) => [item.file, item.reason, item.projectExists]),
+    ).toEqual([
+      ['blocks/code-conventions.md', 'removed-in-source', true],
+      ['escape.md', 'removed-in-source', true],
+      ['gone-legacy.md', 'removed-in-source', false],
+      ['legacy.md', 'conflict', true],
+    ])
+    expect(
+      await buildSyncPlan(syncProject, configManager, 'escape.md'),
+    ).toEqual([
+      expect.objectContaining({
+        file: 'escape.md',
+        reason: 'removed-in-source',
+      }),
+    ])
+    expect(
+      await applySyncPlan(
+        fullPlan.filter((item) => item.reason !== 'conflict'),
+        configManager,
+      ),
+    ).toBe(3)
+    await expect(
+      readFile(join(syncProject, 'blocks', 'code-conventions.md'), 'utf-8'),
+    ).rejects.toThrow()
+    expect(configManager.getProjectMetadata().syncedFiles).not.toHaveProperty(
+      'gone-legacy.md',
+    )
+    expect(await readFile(join(syncProject, 'legacy.md'), 'utf-8')).toBe(
+      'keep-me\n',
+    )
+
+    const dirProject = join(sandbox.root, 'dir-proj')
+    await writeText(join(dirProject, 'AGENTS.md', 'note.txt'), 'keep\n')
+    await writeGlobalConfig(sandbox.home, [dirProject])
+    await writeProjectMetadata(dirProject, {
+      syncedFiles: synced(['AGENTS.md']),
+      fileHashes: { 'AGENTS.md': sha256('old\n') },
+    })
+    const dirResult = runCli(dirProject, sandbox.home, ['sync', '--yes'])
+    expect(dirResult.status).toBe(0)
+    expect(dirResult.stderr).toContain('a directory is in the way')
+    expect(
+      await readFile(join(dirProject, 'AGENTS.md', 'note.txt'), 'utf-8'),
+    ).toBe('keep\n')
+  })
+
+  it('should reject symlinked directory escapes and avoid hashing external symlink targets', async () => {
+    const sandbox = await createSandbox()
+    const outsideDir = join(sandbox.root, 'outside')
+    const outsideFile = join(outsideDir, 'secret.txt')
+    await writeText(outsideFile, 'do-not-delete\n')
+
+    const escapeProject = join(sandbox.root, 'escape-proj')
+    await mkdir(escapeProject, { recursive: true })
+    await symlink(outsideDir, join(escapeProject, 'sub'))
+    const escapeConfig = createTestConfigManager(escapeProject, sandbox)
+    escapeConfig.setProjectMetadata({
+      version: 1,
+      syncedFiles: synced(['sub/secret.txt']),
+      fileHashes: { 'sub/secret.txt': sha256('do-not-delete\n') },
+    })
+    await expect(detectConflicts(escapeProject, escapeConfig)).rejects.toThrow(
+      'Path resolves outside the project root',
+    )
+    await expect(buildSyncPlan(escapeProject, escapeConfig)).rejects.toThrow(
+      'Path resolves outside the project root',
+    )
+    expect(await readFile(outsideFile, 'utf-8')).toBe('do-not-delete\n')
+
+    const nestedHost = join(sandbox.root, 'nested-host')
+    const nestedApp = join(nestedHost, 'apps', 'web')
+    await writeText(join(nestedApp, 'src', 'nested.txt'), 'nested-keep\n')
+    await writeProjectMetadata(nestedApp, {})
+    await symlink(join(nestedApp, 'src'), join(nestedHost, 'sub'))
+    const nestedConfig = createTestConfigManager(nestedHost, sandbox)
+    nestedConfig.setProjectMetadata({
+      version: 1,
+      syncedFiles: synced(['sub/nested.txt']),
+      fileHashes: { 'sub/nested.txt': sha256('nested-keep\n') },
+    })
+    await expect(buildSyncPlan(nestedHost, nestedConfig)).rejects.toThrow(
+      'belongs to nested synapse project',
+    )
+
+    const linkHost = join(sandbox.root, 'link-host')
+    await mkdir(linkHost, { recursive: true })
+    await symlink(outsideFile, join(linkHost, 'leak.md'))
+    const linkConfig = createTestConfigManager(linkHost, sandbox)
+    linkConfig.setProjectMetadata({
+      version: 1,
+      syncedFiles: synced(['leak.md']),
+      fileHashes: { 'leak.md': sha256('do-not-delete\n') },
+    })
+    expect(await buildSyncPlan(linkHost, linkConfig)).toEqual([
+      expect.objectContaining({
+        file: 'leak.md',
+        reason: 'conflict',
+        removedInSource: true,
+      }),
+    ])
+  })
 })
+
+const statusFile = (file: string, status: string) => ({
+  file,
+  status,
+  lastSync: SYNC_TIME,
+})
+
+const setupAllProjects = async () => {
+  const sandbox = await createSandbox()
+  const homeApp = join(sandbox.home, 'app')
+  const siblingLib = join(sandbox.root, 'home2', 'lib')
+  const gone = join(sandbox.root, 'gone')
+  const noConfig = join(sandbox.root, 'no-config')
+  const scratch = join(sandbox.root, 'scratch')
+  await Promise.all([
+    mkdir(scratch, { recursive: true }),
+    mkdir(noConfig, { recursive: true }),
+  ])
+  await writeText(join(sandbox.sourceRoot, 'AGENTS.md'), 'shared\n')
+  await writeText(join(homeApp, 'AGENTS.md'), 'shared\n')
+  await writeText(join(siblingLib, 'AGENTS.md'), 'edited\n')
+  await writeProjectMetadata(homeApp, {
+    syncedFiles: synced(['AGENTS.md']),
+    fileHashes: { 'AGENTS.md': sha256('shared\n') },
+  })
+  await writeProjectMetadata(siblingLib, {
+    scope: 'web',
+    syncedFiles: synced(['AGENTS.md']),
+    fileHashes: { 'AGENTS.md': sha256('shared\n') },
+  })
+  await writeGlobalConfig(sandbox.home, [homeApp, siblingLib, gone, noConfig])
+  return { sandbox, homeApp, siblingLib, gone, noConfig, scratch }
+}
 
 describe('status --check --all --json', () => {
   it('should exit 0 with status --check when all files are in sync', async () => {
@@ -444,7 +600,7 @@ describe('status --check --all --json', () => {
     await writeText(join(projectRoot, 'AGENTS.md'), content)
     await writeGlobalConfig(sandbox.home, [projectRoot])
     await writeProjectMetadata(projectRoot, {
-      syncedFiles: { 'AGENTS.md': '2026-01-01T00:00:00.000Z' },
+      syncedFiles: synced(['AGENTS.md']),
       fileHashes: { 'AGENTS.md': sha256(content) },
     })
 
@@ -464,18 +620,16 @@ describe('status --check --all --json', () => {
       const sandbox = await createSandbox()
       const projectRoot = join(sandbox.root, 'project')
       await mkdir(projectRoot, { recursive: true })
-      if (sourceContent !== undefined) {
+      if (sourceContent !== undefined)
         await writeText(join(sandbox.sourceRoot, 'AGENTS.md'), sourceContent)
-      }
-      if (projectContent !== undefined) {
+      if (projectContent !== undefined)
         await writeText(join(projectRoot, 'AGENTS.md'), projectContent)
-      }
       await writeGlobalConfig(sandbox.home, [projectRoot])
       await writeProjectMetadata(
         projectRoot,
         hasMetadata
           ? {
-              syncedFiles: { 'AGENTS.md': '2026-01-01T00:00:00.000Z' },
+              syncedFiles: synced(['AGENTS.md']),
               fileHashes: {
                 'AGENTS.md': sha256(
                   sourceContent ?? projectContent ?? 'orphan\n',
@@ -491,46 +645,35 @@ describe('status --check --all --json', () => {
     },
   )
 
-  it('should print clean JSON without ANSI for status --json and respect --check', async () => {
+  it('should print clean JSON without ANSI for status --json and report ok true when in sync', async () => {
     const sandbox = await createSandbox()
     const projectRoot = join(sandbox.root, 'project')
     await writeText(join(sandbox.sourceRoot, 'keep.md'), 'same\n')
     await writeText(join(projectRoot, 'keep.md'), 'same\n')
-    await writeText(join(projectRoot, 'orphan.md'), 'old\n')
     await writeGlobalConfig(sandbox.home, [projectRoot])
     await writeProjectMetadata(projectRoot, {
       scope: 'web',
-      syncedFiles: {
-        'keep.md': '2026-01-01T00:00:00.000Z',
-        'orphan.md': '2026-01-01T00:00:00.000Z',
-      },
-      fileHashes: {
-        'keep.md': sha256('same\n'),
-        'orphan.md': sha256('old\n'),
-      },
+      syncedFiles: synced(['keep.md']),
+      fileHashes: { 'keep.md': sha256('same\n') },
     })
 
-    const plain = runCli(projectRoot, sandbox.home, ['status', '--json'], {
+    const inSync = runCli(projectRoot, sandbox.home, ['status', '--json'], {
       FORCE_COLOR: '1',
     })
-    expect(plain.status).toBe(0)
-    expect(plain.stdout).toBe(stripVTControlCharacters(plain.stdout))
-    expect(JSON.parse(plain.stdout)).toEqual({
+    expect(inSync.status).toBe(0)
+    expect(inSync.stdout).toBe(stripVTControlCharacters(inSync.stdout))
+    expect(JSON.parse(inSync.stdout)).toEqual({
       project: projectRoot,
       scope: 'web',
-      ok: false,
-      files: [
-        {
-          file: 'keep.md',
-          status: 'in-sync',
-          lastSync: '2026-01-01T00:00:00.000Z',
-        },
-        {
-          file: 'orphan.md',
-          status: 'removed-in-source',
-          lastSync: '2026-01-01T00:00:00.000Z',
-        },
-      ],
+      ok: true,
+      files: [statusFile('keep.md', 'in-sync')],
+    })
+
+    await writeText(join(projectRoot, 'orphan.md'), 'old\n')
+    await writeProjectMetadata(projectRoot, {
+      scope: 'web',
+      syncedFiles: synced(['keep.md', 'orphan.md']),
+      fileHashes: { 'keep.md': sha256('same\n'), 'orphan.md': sha256('old\n') },
     })
 
     const checked = runCli(projectRoot, sandbox.home, [
@@ -539,44 +682,38 @@ describe('status --check --all --json', () => {
       '--json',
     ])
     expect(checked.status).toBe(1)
-    expect(JSON.parse(checked.stdout)).toMatchObject({ ok: false })
+    expect(JSON.parse(checked.stdout)).toEqual({
+      project: projectRoot,
+      scope: 'web',
+      ok: false,
+      files: [
+        statusFile('keep.md', 'in-sync'),
+        statusFile('orphan.md', 'removed-in-source'),
+      ],
+    })
   })
 
-  it('should check all registered projects with status --all, --check, and --json', async () => {
-    const sandbox = await createSandbox()
-    const app = join(sandbox.root, 'app')
-    const lib = join(sandbox.root, 'lib')
-    const gone = join(sandbox.root, 'gone')
-    const scratch = join(sandbox.root, 'scratch')
-    await mkdir(scratch, { recursive: true })
-    await writeText(join(sandbox.sourceRoot, 'AGENTS.md'), 'shared\n')
-    await writeText(join(app, 'AGENTS.md'), 'shared\n')
-    await writeText(join(lib, 'AGENTS.md'), 'edited\n')
-    await writeProjectMetadata(app, {
-      syncedFiles: { 'AGENTS.md': '2026-01-01T00:00:00.000Z' },
-      fileHashes: { 'AGENTS.md': sha256('shared\n') },
-    })
-    await writeProjectMetadata(lib, {
-      scope: 'web',
-      syncedFiles: { 'AGENTS.md': '2026-01-01T00:00:00.000Z' },
-      fileHashes: { 'AGENTS.md': sha256('shared\n') },
-    })
-    await writeGlobalConfig(sandbox.home, [app, lib, gone])
+  it('should render all registered projects, shorten only exact HOME paths, and exit 1 under --check', async () => {
+    const { sandbox, siblingLib, gone, noConfig, scratch } =
+      await setupAllProjects()
 
     const allPlain = runCli(scratch, sandbox.home, ['status', '--all'])
     expect(allPlain.status).toBe(0)
     const stdout = stripVTControlCharacters(allPlain.stdout)
-    expect(stdout).toContain(app)
-    expect(stdout).toContain(lib)
+    expect(stdout).toContain('~/app')
+    expect(stdout).toContain(`${siblingLib} (web)`)
+    expect(stdout).not.toContain('~2/')
     expect(stdout).toContain(`${gone}  (missing)`)
-    expect(stdout).toContain('1 in sync, 1 out of sync across 3 project(s)')
+    expect(stdout).toContain(`${noConfig}  (missing)`)
+    expect(stdout).toContain('1 in sync, 1 out of sync across 4 project(s)')
+    expect(
+      runCli(scratch, sandbox.home, ['status', '--all', '--check']).status,
+    ).toBe(1)
+  })
 
-    const allCheck = runCli(scratch, sandbox.home, [
-      'status',
-      '--all',
-      '--check',
-    ])
-    expect(allCheck.status).toBe(1)
+  it('should emit ANSI-free JSON for status --all --json and respect --check', async () => {
+    const { sandbox, homeApp, siblingLib, gone, noConfig, scratch } =
+      await setupAllProjects()
 
     const allJson = runCli(
       scratch,
@@ -590,40 +727,24 @@ describe('status --check --all --json', () => {
       ok: false,
       projects: [
         {
-          project: app,
+          project: homeApp,
           missing: false,
           ok: true,
-          files: [
-            {
-              file: 'AGENTS.md',
-              status: 'in-sync',
-              lastSync: '2026-01-01T00:00:00.000Z',
-            },
-          ],
+          files: [statusFile('AGENTS.md', 'in-sync')],
         },
         {
-          project: lib,
+          project: siblingLib,
           scope: 'web',
           missing: false,
           ok: false,
-          files: [
-            {
-              file: 'AGENTS.md',
-              status: 'out-of-sync',
-              lastSync: '2026-01-01T00:00:00.000Z',
-            },
-          ],
+          files: [statusFile('AGENTS.md', 'out-of-sync')],
         },
-        {
-          project: gone,
-          missing: true,
-          ok: true,
-          files: [],
-        },
+        { project: gone, missing: true, ok: true, files: [] },
+        { project: noConfig, missing: true, ok: true, files: [] },
       ],
     })
 
-    await writeText(join(lib, 'AGENTS.md'), 'shared\n')
+    await writeText(join(siblingLib, 'AGENTS.md'), 'shared\n')
     const allFixed = runCli(scratch, sandbox.home, [
       'status',
       '--all',
@@ -632,6 +753,76 @@ describe('status --check --all --json', () => {
     ])
     expect(allFixed.status).toBe(0)
     expect(JSON.parse(allFixed.stdout)).toMatchObject({ ok: true })
+  })
+
+  it('should isolate invalid scopes and nested ownership errors per project in status --all', async () => {
+    const sandbox = await createSandbox()
+    const healthy = join(sandbox.root, 'healthy')
+    const badScope = join(sandbox.root, 'bad-scope')
+    const nestedHost = join(sandbox.root, 'nested-host')
+    const scratch = join(sandbox.root, 'scratch')
+    await Promise.all([
+      mkdir(scratch, { recursive: true }),
+      mkdir(badScope, { recursive: true }),
+    ])
+    await writeText(join(sandbox.sourceRoot, 'AGENTS.md'), 'shared\n')
+    await writeText(join(healthy, 'AGENTS.md'), 'shared\n')
+    await writeProjectMetadata(healthy, {
+      syncedFiles: synced(['AGENTS.md']),
+      fileHashes: { 'AGENTS.md': sha256('shared\n') },
+    })
+    await writeProjectMetadata(badScope, { scope: 'bad scope!' })
+    await writeText(join(nestedHost, 'apps', 'web', '.cursorrules'), 'nested\n')
+    await writeProjectMetadata(join(nestedHost, 'apps', 'web'), {})
+    await writeProjectMetadata(nestedHost, {
+      syncedFiles: synced(['apps/web/.cursorrules']),
+      fileHashes: { 'apps/web/.cursorrules': sha256('nested\n') },
+    })
+    await writeGlobalConfig(sandbox.home, [healthy, badScope, nestedHost])
+
+    const textResult = runCli(scratch, sandbox.home, [
+      'status',
+      '--all',
+      '--check',
+    ])
+    expect(textResult.status).toBe(1)
+    const stdout = stripVTControlCharacters(textResult.stdout)
+    expect(stdout).toContain(healthy)
+    expect(stdout).toContain(`${badScope}  (error:`)
+    expect(stdout).toContain(`${nestedHost}  (error:`)
+
+    const jsonResult = runCli(scratch, sandbox.home, [
+      'status',
+      '--all',
+      '--check',
+      '--json',
+    ])
+    expect(jsonResult.status).toBe(1)
+    expect(JSON.parse(jsonResult.stdout)).toEqual({
+      ok: false,
+      projects: [
+        {
+          project: healthy,
+          missing: false,
+          ok: true,
+          files: [statusFile('AGENTS.md', 'in-sync')],
+        },
+        {
+          project: badScope,
+          missing: false,
+          ok: false,
+          error: expect.stringContaining('Scope names may only contain'),
+          files: [],
+        },
+        {
+          project: nestedHost,
+          missing: false,
+          ok: false,
+          error: expect.stringContaining('belongs to nested synapse project'),
+          files: [],
+        },
+      ],
+    })
   })
 
   it('should reject combining --all and --root on status', async () => {
