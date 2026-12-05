@@ -43,15 +43,36 @@ const check = (flags: CliFlags): void => {
   const states = blockStates(repos, sourcesByRepo(repos))
   const drifted = states.filter((state) => state.state === 'drifted')
   const unknown = states.filter((state) => state.state === 'no-source')
-  drifted.forEach((state) =>
-    print(`${chalk.yellow('drifted')}  ${state.name}  ${display(state.file)}`),
-  )
-  unknown.forEach((state) =>
-    print(`${chalk.dim('no source')}  ${state.name}  ${display(state.file)}`),
-  )
-  print(
-    `${states.length - drifted.length - unknown.length} in sync, ${drifted.length} drifted, ${unknown.length} without a source`,
-  )
+  const inSyncCount = states.length - drifted.length - unknown.length
+  if (flags.json) {
+    print(
+      JSON.stringify(
+        {
+          ok: drifted.length === 0,
+          summary: {
+            inSync: inSyncCount,
+            drifted: drifted.length,
+            noSource: unknown.length,
+          },
+          states,
+        },
+        undefined,
+        2,
+      ),
+    )
+  } else {
+    drifted.forEach((state) =>
+      print(
+        `${chalk.yellow('drifted')}  ${state.name}  ${display(state.file)}`,
+      ),
+    )
+    unknown.forEach((state) =>
+      print(`${chalk.dim('no source')}  ${state.name}  ${display(state.file)}`),
+    )
+    print(
+      `${inSyncCount} in sync, ${drifted.length} drifted, ${unknown.length} without a source`,
+    )
+  }
   // A non-zero exit lets a scheduled job report drift.
   if (drifted.length > 0) process.exitCode = 1
 }

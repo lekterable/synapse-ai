@@ -1,5 +1,7 @@
+import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import chalk from 'chalk'
+import { createConfigManager } from '../config'
 import {
   getCommandFileBasePath,
   getMissingProjectErrorDetails,
@@ -20,7 +22,8 @@ import {
   type ConflictStrategy,
   detectConflicts,
   type FileStatus,
-  getStatusColor,
+  type FileStatusInfo,
+  getStatusSymbol,
   type SyncPlanItem,
   type SyncPlanReason,
 } from '../sync-engine'
@@ -53,6 +56,7 @@ const REASON_LABELS: Record<SyncPlanReason, string> = {
   conflict: chalk.red('conflict'),
   ignored: chalk.dim('ignored'),
   'missing-in-source': chalk.red('missing in source'),
+  'removed-in-source': chalk.magenta('removed in source'),
 }
 
 const getReasonLabel = (reason: SyncPlanReason): string => REASON_LABELS[reason]
@@ -125,7 +129,9 @@ const resolveConflictSelection = async (
     async (resolutionPromise, conflictItem) => {
       const resolution = await resolutionPromise
       const overwrite = await confirm(
-        `Conflict in ${conflictItem.file}. Overwrite local changes with source version?`,
+        conflictItem.removedInSource
+          ? `Conflict in ${conflictItem.file}. File was modified locally and removed in source. Delete local file?`
+          : `Conflict in ${conflictItem.file}. Overwrite local changes with source version?`,
         false,
       )
 
@@ -175,20 +181,57 @@ const parseSourceTargetScope = (
 }
 
 const formatStatus = (status: FileStatus): string => {
-  const symbol = getStatusColor(status)
+  const symbol = getStatusSymbol(status)
   const colors: Record<FileStatus, (text: string) => string> = {
     'in-sync': chalk.green,
     'out-of-sync': chalk.yellow,
     missing: chalk.red,
     new: chalk.blue,
+    'removed-in-source': chalk.magenta,
   }
-  return colors[status](symbol)
+  return status === 'removed-in-source'
+    ? colors[status](`${symbol} removed in source`)
+    : colors[status](symbol)
 }
 
+const formatStatusLine = (status: FileStatusInfo, padding: number): string =>
+  `${status.file.padEnd(padding)}${formatStatus(status.status)}${
+    status.lastSync
+      ? `  ${new Date(status.lastSync).toLocaleDateString()}`
+      : '  Never'
+  }`
+
 const formatDisplayPath = (filePath: string): string => {
-  return filePath.startsWith(userHome)
-    ? filePath.replace(userHome, '~')
-    : filePath
+  const userHome = process.env.HOME || homedir()
+  const normalizeComparable = (pathValue: string): string =>
+    pathValue.replace(/^\/private(?=\/var\/)/, '')
+  const comparablePath = normalizeComparable(filePath)
+  const comparableHome = normalizeComparable(userHome)
+
+  if (!comparableHome || comparableHome === '/') {
+    return filePath
+  }
+
+  if (comparablePath === comparableHome) {
+    return '~'
+  }
+
+  const slashPrefix = comparableHome.endsWith('/')
+    ? comparableHome
+    : `${comparableHome}/`
+  const backslashPrefix = comparableHome.endsWith('\\')
+    ? comparableHome
+    : `${comparableHome}\\`
+
+  if (comparablePath.startsWith(slashPrefix)) {
+    return `~/${comparablePath.slice(slashPrefix.length)}`
+  }
+
+  if (comparablePath.startsWith(backslashPrefix)) {
+    return `~\\${comparablePath.slice(backslashPrefix.length)}`
+  }
+
+  return filePath
 }
 
 const showNestedProjectOwnershipError = (
@@ -527,20 +570,21 @@ const removeHandler: CommandHandler = async (input, flags) => {
   })
 }
 
-const statusHandler: CommandHandler = async (input, flags) => {
-  if (input.length > 0) {
-    showError({
-      problem: 'Too many arguments for status command',
-      reason: 'The status command does not accept positional arguments',
-      solution: 'Usage: synapse status [--root <path>]',
-    })
-    return
-  }
+type ProjectStatusReport = {
+  project: string
+  scope?: string
+  missing: boolean
+  ok: boolean
+  error?: string
+  files: FileStatusInfo[]
+}
 
-  const context = resolveRequiredProjectContext(flags.root)
-  let statuses: Awaited<ReturnType<typeof detectConflicts>>
+const detectProjectStatuses = async (
+  projectRoot: string,
+  configManager: ReturnType<typeof createConfigManager>,
+): Promise<FileStatusInfo[]> => {
   try {
-    statuses = await detectConflicts(context.projectRoot, context.configManager)
+    return await detectConflicts(projectRoot, configManager)
   } catch (error) {
     if (error instanceof NestedProjectOwnershipError) {
       showNestedProjectOwnershipError(
@@ -550,6 +594,167 @@ const statusHandler: CommandHandler = async (input, flags) => {
     }
 
     throw error
+  }
+}
+
+const collectAllProjectStatuses = async (
+  projects: string[],
+): Promise<ProjectStatusReport[]> =>
+  Promise.all(
+    projects.map(async (projectRoot) => {
+      const configManager = createConfigManager(projectRoot)
+      if (!existsSync(projectRoot) || !configManager.hasProjectMetadata()) {
+        return {
+          project: projectRoot,
+          missing: true,
+          ok: true,
+          files: [],
+        }
+      }
+
+      const metadata = configManager.getProjectMetadata()
+      try {
+        const scope = metadata.scope
+          ? validateScopeName(metadata.scope)
+          : undefined
+        const files = await detectConflicts(projectRoot, configManager)
+        return {
+          project: projectRoot,
+          scope,
+          missing: false,
+          ok: files.every((file) => file.status === 'in-sync'),
+          files,
+        }
+      } catch (error) {
+        return {
+          project: projectRoot,
+          missing: false,
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+          files: [],
+        }
+      }
+    }),
+  )
+
+const statusHandler: CommandHandler = async (input, flags) => {
+  if (input.length > 0) {
+    showError({
+      problem: 'Too many arguments for status command',
+      reason: 'The status command does not accept positional arguments',
+      solution:
+        'Usage: synapse status [--root <path> | --all] [--check] [--json]',
+    })
+    return
+  }
+
+  if (flags.all && flags.root) {
+    showError({
+      problem: 'Cannot combine --all and --root',
+      reason: '--all checks every registered project, while --root targets one',
+      solution: 'Run with either --all or --root <path>, not both',
+    })
+    return
+  }
+
+  if (flags.all) {
+    const projects = createConfigManager().getGlobalConfig().projects
+    const reports = await collectAllProjectStatuses(projects)
+    const hasIssues = reports.some((report) => !report.ok)
+
+    if (flags.check && hasIssues) {
+      process.exitCode = 1
+    }
+
+    if (flags.json) {
+      print(
+        JSON.stringify(
+          {
+            ok: !hasIssues,
+            projects: reports,
+          },
+          undefined,
+          2,
+        ),
+      )
+      return
+    }
+
+    if (reports.length === 0) {
+      showWarning('No registered projects.')
+      return
+    }
+
+    const maxFileLength = Math.max(
+      ...reports.flatMap((report) =>
+        report.files.map((file) => file.file.length),
+      ),
+      20,
+    )
+    const padding = maxFileLength + 2
+
+    reports.forEach((report) => {
+      const label = formatDisplayPath(report.project)
+      if (report.missing) {
+        print(`${chalk.bold(label)}  ${chalk.red('(missing)')}`)
+        return
+      }
+
+      if (report.error) {
+        print(`${chalk.bold(label)}  ${chalk.red(`(error: ${report.error})`)}`)
+        return
+      }
+
+      if (report.files.length === 0) {
+        print(`${chalk.bold(label)}  ${chalk.dim('(no tracked files)')}`)
+        return
+      }
+
+      const scopeSuffix = report.scope
+        ? chalk.dim(` (${formatScopeForDisplay(report.scope)})`)
+        : ''
+      print(`${chalk.bold(label)}${scopeSuffix}`)
+      report.files.forEach((file) => {
+        print(`  ${formatStatusLine(file, padding)}`)
+      })
+    })
+
+    const allFiles = reports.flatMap((report) => report.files)
+    const inSyncCount = allFiles.filter(
+      (file) => file.status === 'in-sync',
+    ).length
+    const issueCount = allFiles.length - inSyncCount
+    print(
+      `${inSyncCount} in sync, ${issueCount} out of sync across ${reports.length} project(s)`,
+    )
+    return
+  }
+
+  const context = resolveRequiredProjectContext(flags.root)
+  const statuses = await detectProjectStatuses(
+    context.projectRoot,
+    context.configManager,
+  )
+  const hasIssues = statuses.some((status) => status.status !== 'in-sync')
+
+  if (flags.check && hasIssues) {
+    process.exitCode = 1
+  }
+
+  if (flags.json) {
+    print(
+      JSON.stringify(
+        {
+          project: context.projectRoot,
+          scope: context.metadata.scope,
+          ok: !hasIssues,
+          files: statuses,
+        },
+        undefined,
+        2,
+      ),
+    )
+    return
   }
 
   if (statuses.length === 0) {
@@ -567,14 +772,7 @@ const statusHandler: CommandHandler = async (input, flags) => {
   await renderLines([
     `${chalk.bold('File'.padEnd(padding))}Status${chalk.bold('  Last Sync')}`,
     '-'.repeat(separatorLength),
-    ...statuses.map(
-      (status) =>
-        `${status.file.padEnd(padding)}${formatStatus(status.status)}${
-          status.lastSync
-            ? `  ${new Date(status.lastSync).toLocaleDateString()}`
-            : '  Never'
-        }`,
-    ),
+    ...statuses.map((status) => formatStatusLine(status, padding)),
   ])
 }
 
@@ -677,4 +875,3 @@ export const registerSyncCommands = (
   register('status', statusHandler)
   register('diff', diffHandler)
 }
-const userHome = homedir()
