@@ -1,22 +1,15 @@
-import { spawnSync } from 'node:child_process'
-import {
-  mkdir,
-  mkdtemp,
-  readdir,
-  readFile,
-  rm,
-  writeFile,
-} from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-
-type CliResult = {
-  status?: number
-  stdout: string
-  stderr: string
-}
+import { beforeEach, describe, expect, it } from 'vitest'
+import {
+  type CliResult,
+  getProjectMetadataPath,
+  getSourceRoot,
+  runCli,
+  tempDir,
+  writeSourceFile,
+} from './helpers'
 
 type Sandbox = {
   root: string
@@ -35,15 +28,13 @@ type SourceSetup = {
   sharedFile: string
 }
 
-const cliPath = join(process.cwd(), 'dist', 'cli.js')
-let sandboxes: string[] = []
 let sandbox: Sandbox
 
 const normalizeMacPrivatePath = (pathValue: string): string =>
   pathValue.replace(/^\/private(?=\/var\/)/, '')
 
 const createSandbox = async (): Promise<Sandbox> => {
-  const root = await mkdtemp(join(tmpdir(), 'synapse-cli-test-'))
+  const root = await tempDir('synapse-cli-test-')
   const home = join(root, 'home')
   const repo = join(root, 'repo')
   const web = join(repo, 'apps', 'web')
@@ -59,7 +50,6 @@ const createSandbox = async (): Promise<Sandbox> => {
     ),
   )
 
-  sandboxes = [...sandboxes, root]
   return {
     root,
     home,
@@ -70,31 +60,6 @@ const createSandbox = async (): Promise<Sandbox> => {
     webConsumerSrc,
     mobile,
     scratch,
-  }
-}
-
-const runCli = (
-  cwd: string,
-  home: string,
-  args: string[],
-  input?: string,
-): CliResult => {
-  const result = spawnSync('node', [cliPath, ...args], {
-    cwd,
-    encoding: 'utf-8',
-    input,
-    env: {
-      ...process.env,
-      HOME: home,
-      COLUMNS: '200',
-      LINES: '40',
-    },
-  })
-
-  return {
-    status: result.status ?? undefined,
-    stdout: result.stdout,
-    stderr: result.stderr,
   }
 }
 
@@ -114,23 +79,8 @@ const expectError = (
   expect(stderr).toContain(`Fix: ${expected.fix}`)
 }
 
-const getSourceRoot = (home: string): string => join(home, '.synapse', 'source')
-
 const getGlobalConfigPath = (home: string): string =>
   join(home, '.config', 'synapse', 'config.json')
-
-const getProjectMetadataPath = (projectRoot: string): string =>
-  join(projectRoot, '.synapse.json')
-
-const writeSourceFile = async (
-  home: string,
-  relativeFilePath: string,
-  content: string,
-): Promise<void> => {
-  const filePath = join(getSourceRoot(home), relativeFilePath)
-  await mkdir(dirname(filePath), { recursive: true })
-  await writeFile(filePath, content, 'utf-8')
-}
 
 const initializeParentAndNestedProjects = async (
   sandbox: Sandbox,
@@ -236,13 +186,6 @@ const prepareConflictScenario = async (
     ]).status,
   ).toBe(0)
 }
-
-afterEach(async () => {
-  await Promise.all(
-    sandboxes.map((root) => rm(root, { recursive: true, force: true })),
-  )
-  sandboxes = []
-})
 
 describe('synapse', () => {
   beforeEach(async () => {

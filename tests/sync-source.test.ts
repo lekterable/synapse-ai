@@ -1,24 +1,21 @@
-import { spawnSync } from 'node:child_process'
 import {
   lstat,
   mkdir,
-  mkdtemp,
   readFile,
   readlink,
-  rm,
   symlink,
   writeFile,
 } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-
-type CliResult = {
-  status?: number
-  stdout: string
-  stderr: string
-}
+import { beforeEach, describe, expect, it } from 'vitest'
+import {
+  getProjectMetadataPath,
+  getSourceRoot,
+  runCli,
+  tempDir,
+  writeSourceFile,
+} from './helpers'
 
 type Sandbox = {
   root: string
@@ -27,12 +24,10 @@ type Sandbox = {
   webConsumer: string
 }
 
-const cliPath = join(process.cwd(), 'dist', 'cli.js')
-let sandboxes: string[] = []
 let sandbox: Sandbox
 
 const createSandbox = async (): Promise<Sandbox> => {
-  const root = await mkdtemp(join(tmpdir(), 'synapse-sync-source-'))
+  const root = await tempDir('synapse-sync-source-')
   const home = join(root, 'home')
   const repo = join(root, 'repo')
   const webConsumer = join(repo, 'apps', 'web-consumer')
@@ -43,42 +38,7 @@ const createSandbox = async (): Promise<Sandbox> => {
     ),
   )
 
-  sandboxes = [...sandboxes, root]
   return { root, home, repo, webConsumer }
-}
-
-const runCli = (cwd: string, home: string, args: string[]): CliResult => {
-  const result = spawnSync('node', [cliPath, ...args], {
-    cwd,
-    encoding: 'utf-8',
-    env: {
-      ...process.env,
-      HOME: home,
-      COLUMNS: '200',
-      LINES: '40',
-    },
-  })
-
-  return {
-    status: result.status ?? undefined,
-    stdout: result.stdout,
-    stderr: result.stderr,
-  }
-}
-
-const getSourceRoot = (home: string): string => join(home, '.synapse', 'source')
-
-const getProjectMetadataPath = (projectRoot: string): string =>
-  join(projectRoot, '.synapse.json')
-
-const writeSourceFile = async (
-  home: string,
-  relativeFilePath: string,
-  content: string,
-): Promise<void> => {
-  const filePath = join(getSourceRoot(home), relativeFilePath)
-  await mkdir(dirname(filePath), { recursive: true })
-  await writeFile(filePath, content, 'utf-8')
 }
 
 const readProjectMetadata = async (
@@ -91,13 +51,6 @@ const readProjectMetadata = async (
     syncedFiles: Record<string, string>
     fileHashes: Record<string, string>
   }
-
-afterEach(async () => {
-  await Promise.all(
-    sandboxes.map((root) => rm(root, { recursive: true, force: true })),
-  )
-  sandboxes = []
-})
 
 describe('synapse sync source contract', () => {
   beforeEach(async () => {
