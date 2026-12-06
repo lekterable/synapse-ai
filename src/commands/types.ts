@@ -8,6 +8,8 @@ export type CliFlags = {
   scope?: string
   shared: boolean
   repos?: string
+  check: boolean
+  all: boolean
   json: boolean
 }
 

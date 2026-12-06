@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { stripVTControlCharacters } from 'node:util'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import {
   blockSources,
@@ -334,5 +335,94 @@ describe('blocks', () => {
     expect(table.status).toBe(0)
     expect(table.stdout).toMatch(/projects\/lib +drifted +no/)
     expect(table.stdout).toContain('projects/gone (missing)')
+  })
+
+  it('should output JSON without ANSI and preserve exit code 1 on drift for blocks check --json', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'synapse-blocks-'))
+    onTestFinished(() => rm(root, { recursive: true, force: true }))
+    const home = join(root, 'home')
+    await mkdir(join(home, '.synapse', 'source', 'blocks'), { recursive: true })
+    await writeFile(
+      join(home, '.synapse', 'source', 'blocks', 'conventions.md'),
+      'new rules\n',
+    )
+    const app = join(root, 'projects', 'app')
+    const lib = join(root, 'projects', 'lib')
+    await Promise.all([
+      mkdir(app, { recursive: true }),
+      mkdir(lib, { recursive: true }),
+    ])
+    await writeFile(join(app, 'CLAUDE.md'), doc('old rules'))
+    await writeFile(
+      join(lib, 'AGENTS.md'),
+      `${doc('new rules')}<!-- synapse:extra -->\nlocal\n<!-- /synapse:extra -->\n`,
+    )
+    const repos = join(root, 'projects.yaml')
+    await writeFile(
+      repos,
+      `root: ${join(root, 'projects')}\nrepos:\n  app: null\n  lib: null\n  missing: null\n`,
+    )
+    const run = (...args: string[]) =>
+      spawnSync('node', [cliPath, 'blocks', ...args, '--repos', repos], {
+        cwd: root,
+        encoding: 'utf-8',
+        env: { ...process.env, HOME: home, FORCE_COLOR: '1' },
+      })
+
+    const before = run('check', '--json')
+    expect(before.status).toBe(1)
+    expect(before.stdout).toBe(stripVTControlCharacters(before.stdout))
+    expect(JSON.parse(before.stdout)).toEqual({
+      ok: false,
+      summary: { inSync: 1, drifted: 1, noSource: 1 },
+      states: [
+        {
+          repo: app,
+          file: join(app, 'CLAUDE.md'),
+          name: 'conventions',
+          state: 'drifted',
+        },
+        {
+          repo: lib,
+          file: join(lib, 'AGENTS.md'),
+          name: 'conventions',
+          state: 'in-sync',
+        },
+        {
+          repo: lib,
+          file: join(lib, 'AGENTS.md'),
+          name: 'extra',
+          state: 'no-source',
+        },
+      ],
+    })
+
+    expect(run('sync').status).toBe(0)
+    const after = run('check', '--json')
+    expect(after.status).toBe(0)
+    expect(JSON.parse(after.stdout)).toEqual({
+      ok: true,
+      summary: { inSync: 2, drifted: 0, noSource: 1 },
+      states: [
+        {
+          repo: app,
+          file: join(app, 'CLAUDE.md'),
+          name: 'conventions',
+          state: 'in-sync',
+        },
+        {
+          repo: lib,
+          file: join(lib, 'AGENTS.md'),
+          name: 'conventions',
+          state: 'in-sync',
+        },
+        {
+          repo: lib,
+          file: join(lib, 'AGENTS.md'),
+          name: 'extra',
+          state: 'no-source',
+        },
+      ],
+    })
   })
 })
