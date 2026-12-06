@@ -11,18 +11,17 @@ export type CliResult = {
   stderr: string
 }
 
-export const cliPath = join(process.cwd(), 'dist', 'cli.js')
+const cliPath = join(process.cwd(), 'dist', 'cli.js')
 
 export const runCli = (
   cwd: string,
   home: string,
   args: string[],
-  options: { input?: string; env?: Record<string, string> } = {},
+  options: { env?: Record<string, string> } = {},
 ): CliResult => {
   const result = spawnSync('node', [cliPath, ...args], {
     cwd,
     encoding: 'utf-8',
-    input: options.input,
     env: {
       ...process.env,
       HOME: home,

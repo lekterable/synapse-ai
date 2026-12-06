@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
@@ -9,7 +8,7 @@ import {
   replaceBlocks,
   scopedBlockSources,
 } from '../src/blocks'
-import { cliPath, tempDir } from './helpers'
+import { runCli, tempDir } from './helpers'
 
 const doc = (body: string): string =>
   `# Agent guide\n\nRepo notes.\n\n<!-- synapse:conventions -->\n${body}\n<!-- /synapse:conventions -->\n\n## Repo only\n`
@@ -50,10 +49,8 @@ describe('blocks', () => {
       `root: ${join(root, 'projects')}\nrepos:\n  me/app: null\n  me/lib: null\n  me/missing: null\n`,
     )
     const run = (...args: string[]) =>
-      spawnSync('node', [cliPath, 'blocks', ...args, '--repos', repos], {
-        cwd: root,
-        encoding: 'utf-8',
-        env: { ...process.env, HOME: home, NO_COLOR: '1' },
+      runCli(root, home, ['blocks', ...args, '--repos', repos], {
+        env: { NO_COLOR: '1' },
       })
 
     const before = run('check')
@@ -142,11 +139,7 @@ describe('blocks', () => {
       `root: ${join(root, 'projects')}\nrepos:\n  app: null\n  lib: null\n  broken: null\n`,
     )
     const run = (...args: string[]) =>
-      spawnSync('node', [cliPath, 'blocks', ...args], {
-        cwd: root,
-        encoding: 'utf-8',
-        env: { ...process.env, HOME: home, NO_COLOR: '1' },
-      })
+      runCli(root, home, ['blocks', ...args], { env: { NO_COLOR: '1' } })
 
     expect(run('sync', '--repos', repos).status).toBe(0)
     expect(await readFile(join(app, 'AGENTS.md'), 'utf8')).toBe(
@@ -183,11 +176,7 @@ describe('blocks', () => {
     )
     const file = join(app, 'AGENTS.md')
     const pull = () =>
-      spawnSync('node', [cliPath, 'blocks', 'pull', file], {
-        cwd: root,
-        encoding: 'utf-8',
-        env: { ...process.env, HOME: home, NO_COLOR: '1' },
-      })
+      runCli(root, home, ['blocks', 'pull', file], { env: { NO_COLOR: '1' } })
     const shared = () =>
       readFile(join(source, 'blocks', 'conventions.md'), 'utf8')
 
@@ -238,14 +227,11 @@ describe('blocks', () => {
       )
       await writeFile(join(app, 'AGENTS.md'), doc('react rules'))
 
-      const pull = spawnSync(
-        'node',
-        [cliPath, 'blocks', 'pull', join(app, 'AGENTS.md')],
-        {
-          cwd: root,
-          encoding: 'utf-8',
-          env: { ...process.env, HOME: home, NO_COLOR: '1' },
-        },
+      const pull = runCli(
+        root,
+        home,
+        ['blocks', 'pull', join(app, 'AGENTS.md')],
+        { env: { NO_COLOR: '1' } },
       )
 
       expect(pull.status).toBe(0)
@@ -285,15 +271,9 @@ describe('blocks', () => {
       `root: ${join(root, 'projects')}\nrepos:\n  app: null\n  lib: null\n  bare: null\n  gone: null\n`,
     )
     const run = (...args: string[]) =>
-      spawnSync(
-        'node',
-        [cliPath, 'blocks', 'report', '--repos', repos, ...args],
-        {
-          cwd: root,
-          encoding: 'utf-8',
-          env: { ...process.env, HOME: home, NO_COLOR: '1' },
-        },
-      )
+      runCli(root, home, ['blocks', 'report', '--repos', repos, ...args], {
+        env: { NO_COLOR: '1' },
+      })
 
     const json = run('--json')
     expect(json.status).toBe(0)
@@ -353,10 +333,8 @@ describe('blocks', () => {
       `root: ${join(root, 'projects')}\nrepos:\n  app: null\n  lib: null\n  missing: null\n`,
     )
     const run = (...args: string[]) =>
-      spawnSync('node', [cliPath, 'blocks', ...args, '--repos', repos], {
-        cwd: root,
-        encoding: 'utf-8',
-        env: { ...process.env, HOME: home, FORCE_COLOR: '1' },
+      runCli(root, home, ['blocks', ...args, '--repos', repos], {
+        env: { FORCE_COLOR: '1' },
       })
 
     const before = run('check', '--json')
