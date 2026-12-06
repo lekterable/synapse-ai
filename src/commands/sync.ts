@@ -612,8 +612,8 @@ const collectAllProjectStatuses = async (
         }
       }
 
-      const metadata = configManager.getProjectMetadata()
       try {
+        const metadata = configManager.getProjectMetadata()
         const scope = metadata.scope
           ? validateScopeName(metadata.scope)
           : undefined
@@ -723,9 +723,13 @@ const statusHandler: CommandHandler = async (input, flags) => {
     const inSyncCount = allFiles.filter(
       (file) => file.status === 'in-sync',
     ).length
-    const issueCount = allFiles.length - inSyncCount
+    const notInSyncCount = allFiles.length - inSyncCount
+    const errorCount = reports.filter(
+      (report) => report.error !== undefined,
+    ).length
+    const errorSuffix = errorCount > 0 ? `, ${errorCount} error(s)` : ''
     print(
-      `${inSyncCount} in sync, ${issueCount} out of sync across ${reports.length} project(s)`,
+      `${inSyncCount} in sync, ${notInSyncCount} not in sync${errorSuffix} across ${reports.length} project(s)`,
     )
     return
   }

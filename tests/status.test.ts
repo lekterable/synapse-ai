@@ -7,6 +7,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  realpath,
   rm,
   symlink,
   writeFile,
@@ -39,7 +40,9 @@ const synced = (files: string[]): Record<string, string> =>
 type Sandbox = Awaited<ReturnType<typeof createSandbox>>
 
 const createSandbox = async () => {
-  const root = await mkdtemp(join(tmpdir(), 'synapse-status-test-'))
+  const root = await realpath(
+    await mkdtemp(join(tmpdir(), 'synapse-status-test-')),
+  )
   onTestFinished(() => rm(root, { recursive: true, force: true }))
   const home = join(root, 'home')
   const sourceRoot = join(home, '.synapse', 'source')
@@ -420,36 +423,19 @@ describe('removed-in-source orphans', () => {
     ).rejects.toThrow()
   })
 
-  it('should handle syncedFiles-only, reserved-namespace, directory, and escaping-symlink orphans safely', async () => {
+  it('should prune absent syncedFiles-only orphans and flag on-disk ones as conflict', async () => {
     const sandbox = await createSandbox()
     const syncProject = join(sandbox.root, 'sync-proj')
     const configManager = createTestConfigManager(syncProject, sandbox)
     await writeText(join(syncProject, 'legacy.md'), 'keep-me\n')
-    await writeText(
-      join(syncProject, 'blocks', 'code-conventions.md'),
-      'old-block\n',
-    )
-    await writeText(join(sandbox.home, 'outside.md'), 'outside\n')
-    await symlink('../outside.md', join(sandbox.sourceRoot, 'escape.md'))
-    await writeText(join(syncProject, 'escape.md'), 'old-safe\n')
     configManager.setProjectMetadata({
       version: 1,
-      syncedFiles: synced([
-        'legacy.md',
-        'gone-legacy.md',
-        'blocks/code-conventions.md',
-        'escape.md',
-      ]),
-      fileHashes: {
-        'blocks/code-conventions.md': sha256('old-block\n'),
-        'escape.md': sha256('old-safe\n'),
-      },
+      syncedFiles: synced(['legacy.md', 'gone-legacy.md']),
+      fileHashes: {},
     })
 
     const statuses = await detectConflicts(syncProject, configManager)
     expect(statuses.map((item) => [item.file, item.status])).toEqual([
-      ['blocks/code-conventions.md', 'removed-in-source'],
-      ['escape.md', 'removed-in-source'],
       ['gone-legacy.md', 'removed-in-source'],
       ['legacy.md', 'removed-in-source'],
     ])
@@ -457,11 +443,78 @@ describe('removed-in-source orphans', () => {
     expect(
       fullPlan.map((item) => [item.file, item.reason, item.projectExists]),
     ).toEqual([
-      ['blocks/code-conventions.md', 'removed-in-source', true],
-      ['escape.md', 'removed-in-source', true],
       ['gone-legacy.md', 'removed-in-source', false],
       ['legacy.md', 'conflict', true],
     ])
+    expect(
+      await applySyncPlan(
+        fullPlan.filter((item) => item.reason !== 'conflict'),
+        configManager,
+      ),
+    ).toBe(1)
+    expect(configManager.getProjectMetadata().syncedFiles).not.toHaveProperty(
+      'gone-legacy.md',
+    )
+    expect(await readFile(join(syncProject, 'legacy.md'), 'utf-8')).toBe(
+      'keep-me\n',
+    )
+  })
+
+  it('should treat tracked files under the reserved blocks namespace as removed-in-source', async () => {
+    const sandbox = await createSandbox()
+    const syncProject = join(sandbox.root, 'sync-proj')
+    const configManager = createTestConfigManager(syncProject, sandbox)
+    await writeText(
+      join(syncProject, 'blocks', 'code-conventions.md'),
+      'old-block\n',
+    )
+    configManager.setProjectMetadata({
+      version: 1,
+      syncedFiles: synced(['blocks/code-conventions.md']),
+      fileHashes: {
+        'blocks/code-conventions.md': sha256('old-block\n'),
+      },
+    })
+
+    const statuses = await detectConflicts(syncProject, configManager)
+    expect(statuses.map((item) => [item.file, item.status])).toEqual([
+      ['blocks/code-conventions.md', 'removed-in-source'],
+    ])
+    const plan = await buildSyncPlan(syncProject, configManager)
+    expect(
+      plan.map((item) => [item.file, item.reason, item.projectExists]),
+    ).toEqual([['blocks/code-conventions.md', 'removed-in-source', true]])
+    expect(await applySyncPlan(plan, configManager)).toBe(1)
+    await expect(
+      readFile(join(syncProject, 'blocks', 'code-conventions.md'), 'utf-8'),
+    ).rejects.toThrow()
+  })
+
+  it('should treat tracked files pointing at an escaping source symlink as removed-in-source', async () => {
+    const sandbox = await createSandbox()
+    const syncProject = join(sandbox.root, 'sync-proj')
+    const configManager = createTestConfigManager(syncProject, sandbox)
+    await writeText(join(sandbox.home, 'outside.md'), 'outside\n')
+    await symlink('../outside.md', join(sandbox.sourceRoot, 'escape.md'))
+    await writeText(join(syncProject, 'escape.md'), 'old-safe\n')
+    configManager.setProjectMetadata({
+      version: 1,
+      syncedFiles: synced(['escape.md']),
+      fileHashes: {
+        'escape.md': sha256('old-safe\n'),
+      },
+    })
+
+    expect(
+      (await detectConflicts(syncProject, configManager)).map((item) => [
+        item.file,
+        item.status,
+      ]),
+    ).toEqual([['escape.md', 'removed-in-source']])
+    const fullPlan = await buildSyncPlan(syncProject, configManager)
+    expect(
+      fullPlan.map((item) => [item.file, item.reason, item.projectExists]),
+    ).toEqual([['escape.md', 'removed-in-source', true]])
     expect(
       await buildSyncPlan(syncProject, configManager, 'escape.md'),
     ).toEqual([
@@ -470,22 +523,11 @@ describe('removed-in-source orphans', () => {
         reason: 'removed-in-source',
       }),
     ])
-    expect(
-      await applySyncPlan(
-        fullPlan.filter((item) => item.reason !== 'conflict'),
-        configManager,
-      ),
-    ).toBe(3)
-    await expect(
-      readFile(join(syncProject, 'blocks', 'code-conventions.md'), 'utf-8'),
-    ).rejects.toThrow()
-    expect(configManager.getProjectMetadata().syncedFiles).not.toHaveProperty(
-      'gone-legacy.md',
-    )
-    expect(await readFile(join(syncProject, 'legacy.md'), 'utf-8')).toBe(
-      'keep-me\n',
-    )
+    expect(await applySyncPlan(fullPlan, configManager)).toBe(1)
+  })
 
+  it('should leave a directory in the way untouched and warn during orphan cleanup', async () => {
+    const sandbox = await createSandbox()
     const dirProject = join(sandbox.root, 'dir-proj')
     await writeText(join(dirProject, 'AGENTS.md', 'note.txt'), 'keep\n')
     await writeGlobalConfig(sandbox.home, [dirProject])
@@ -493,6 +535,7 @@ describe('removed-in-source orphans', () => {
       syncedFiles: synced(['AGENTS.md']),
       fileHashes: { 'AGENTS.md': sha256('old\n') },
     })
+
     const dirResult = runCli(dirProject, sandbox.home, ['sync', '--yes'])
     expect(dirResult.status).toBe(0)
     expect(dirResult.stderr).toContain('a directory is in the way')
@@ -501,7 +544,7 @@ describe('removed-in-source orphans', () => {
     ).toBe('keep\n')
   })
 
-  it('should reject symlinked directory escapes and avoid hashing external symlink targets', async () => {
+  it('should reject tracked orphan paths traversing a symlinked directory outside the project', async () => {
     const sandbox = await createSandbox()
     const outsideDir = join(sandbox.root, 'outside')
     const outsideFile = join(outsideDir, 'secret.txt')
@@ -516,6 +559,7 @@ describe('removed-in-source orphans', () => {
       syncedFiles: synced(['sub/secret.txt']),
       fileHashes: { 'sub/secret.txt': sha256('do-not-delete\n') },
     })
+
     await expect(detectConflicts(escapeProject, escapeConfig)).rejects.toThrow(
       'Path resolves outside the project root',
     )
@@ -523,7 +567,10 @@ describe('removed-in-source orphans', () => {
       'Path resolves outside the project root',
     )
     expect(await readFile(outsideFile, 'utf-8')).toBe('do-not-delete\n')
+  })
 
+  it('should reject tracked orphan paths traversing a symlinked directory into a nested project', async () => {
+    const sandbox = await createSandbox()
     const nestedHost = join(sandbox.root, 'nested-host')
     const nestedApp = join(nestedHost, 'apps', 'web')
     await writeText(join(nestedApp, 'src', 'nested.txt'), 'nested-keep\n')
@@ -535,9 +582,16 @@ describe('removed-in-source orphans', () => {
       syncedFiles: synced(['sub/nested.txt']),
       fileHashes: { 'sub/nested.txt': sha256('nested-keep\n') },
     })
+
     await expect(buildSyncPlan(nestedHost, nestedConfig)).rejects.toThrow(
       'belongs to nested synapse project',
     )
+  })
+
+  it('should treat a symlink pointing outside the project as conflict without hashing its target', async () => {
+    const sandbox = await createSandbox()
+    const outsideFile = join(sandbox.root, 'outside', 'secret.txt')
+    await writeText(outsideFile, 'do-not-delete\n')
 
     const linkHost = join(sandbox.root, 'link-host')
     await mkdir(linkHost, { recursive: true })
@@ -548,6 +602,7 @@ describe('removed-in-source orphans', () => {
       syncedFiles: synced(['leak.md']),
       fileHashes: { 'leak.md': sha256('do-not-delete\n') },
     })
+
     expect(await buildSyncPlan(linkHost, linkConfig)).toEqual([
       expect.objectContaining({
         file: 'leak.md',
@@ -705,7 +760,7 @@ describe('status --check --all --json', () => {
     expect(stdout).not.toContain('~2/')
     expect(stdout).toContain(`${gone}  (missing)`)
     expect(stdout).toContain(`${noConfig}  (missing)`)
-    expect(stdout).toContain('1 in sync, 1 out of sync across 4 project(s)')
+    expect(stdout).toContain('1 in sync, 1 not in sync across 4 project(s)')
     expect(
       runCli(scratch, sandbox.home, ['status', '--all', '--check']).status,
     ).toBe(1)
@@ -790,6 +845,9 @@ describe('status --check --all --json', () => {
     expect(stdout).toContain(healthy)
     expect(stdout).toContain(`${badScope}  (error:`)
     expect(stdout).toContain(`${nestedHost}  (error:`)
+    expect(stdout).toContain(
+      '1 in sync, 0 not in sync, 2 error(s) across 3 project(s)',
+    )
 
     const jsonResult = runCli(scratch, sandbox.home, [
       'status',
