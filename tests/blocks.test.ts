@@ -1,17 +1,15 @@
 import { spawnSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
-import { describe, expect, it, onTestFinished } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import {
   blockSources,
   findBlocks,
   replaceBlocks,
   scopedBlockSources,
 } from '../src/blocks'
-
-const cliPath = join(process.cwd(), 'dist', 'cli.js')
+import { cliPath, tempDir } from './helpers'
 
 const doc = (body: string): string =>
   `# Agent guide\n\nRepo notes.\n\n<!-- synapse:conventions -->\n${body}\n<!-- /synapse:conventions -->\n\n## Repo only\n`
@@ -29,8 +27,7 @@ describe('blocks', () => {
   })
 
   it('should report drift from a projects.yaml list, sync it, and exit 0 once in sync', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'synapse-blocks-'))
-    onTestFinished(() => rm(root, { recursive: true, force: true }))
+    const root = await tempDir('synapse-blocks-')
     const home = join(root, 'home')
     await mkdir(join(home, '.synapse', 'source', 'blocks'), { recursive: true })
     await writeFile(
@@ -70,8 +67,7 @@ describe('blocks', () => {
     expect(run('check').status).toBe(0)
   })
   it('should stack shared and matching scoped parts, broadest scope first, skipping empty ones', async () => {
-    const source = await mkdtemp(join(tmpdir(), 'synapse-block-source-'))
-    onTestFinished(() => rm(source, { recursive: true, force: true }))
+    const source = await tempDir('synapse-block-source-')
     const part = async (path: string, text: string) => {
       await mkdir(join(source, path, '..'), { recursive: true })
       await writeFile(join(source, path), text)
@@ -91,8 +87,7 @@ describe('blocks', () => {
   })
 
   it('should leave out a block whose scoped parts are all empty from the scoped parts', async () => {
-    const source = await mkdtemp(join(tmpdir(), 'synapse-block-source-'))
-    onTestFinished(() => rm(source, { recursive: true, force: true }))
+    const source = await tempDir('synapse-block-source-')
     await mkdir(join(source, 'scopes', 'react', 'blocks'), { recursive: true })
     await writeFile(join(source, 'scopes', 'react', 'blocks', 'empty.md'), '\n')
     await writeFile(
@@ -104,8 +99,7 @@ describe('blocks', () => {
   })
 
   it('should sync each repo with its own scope and treat an unreadable scope as none', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'synapse-blocks-'))
-    onTestFinished(() => rm(root, { recursive: true, force: true }))
+    const root = await tempDir('synapse-blocks-')
     const home = join(root, 'home')
     const source = join(home, '.synapse', 'source')
     await mkdir(join(source, 'blocks'), { recursive: true })
@@ -166,8 +160,7 @@ describe('blocks', () => {
   })
 
   it('should pull the shared part of a block with scoped parts and refuse an edited scoped part', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'synapse-blocks-'))
-    onTestFinished(() => rm(root, { recursive: true, force: true }))
+    const root = await tempDir('synapse-blocks-')
     const home = join(root, 'home')
     const source = join(home, '.synapse', 'source')
     await mkdir(join(source, 'blocks'), { recursive: true })
@@ -217,8 +210,7 @@ describe('blocks', () => {
   ])(
     'should skip a block of only scoped parts on pull, with %s',
     async (_, existing) => {
-      const root = await mkdtemp(join(tmpdir(), 'synapse-blocks-'))
-      onTestFinished(() => rm(root, { recursive: true, force: true }))
+      const root = await tempDir('synapse-blocks-')
       const home = join(root, 'home')
       const source = join(home, '.synapse', 'source')
       await mkdir(join(source, 'scopes', 'react', 'blocks'), {
@@ -265,8 +257,7 @@ describe('blocks', () => {
   )
 
   it('should report which repo carries each block, as a table or JSON', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'synapse-blocks-'))
-    onTestFinished(() => rm(root, { recursive: true, force: true }))
+    const root = await tempDir('synapse-blocks-')
     const home = join(root, 'home')
     const source = join(home, '.synapse', 'source')
     await mkdir(join(source, 'blocks'), { recursive: true })
@@ -338,8 +329,7 @@ describe('blocks', () => {
   })
 
   it('should output JSON without ANSI and preserve exit code 1 on drift for blocks check --json', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'synapse-blocks-'))
-    onTestFinished(() => rm(root, { recursive: true, force: true }))
+    const root = await tempDir('synapse-blocks-')
     const home = join(root, 'home')
     await mkdir(join(home, '.synapse', 'source', 'blocks'), { recursive: true })
     await writeFile(
