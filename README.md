@@ -121,6 +121,8 @@ In that setup:
 | `synapse prune --yes`                | Apply stale project cleanup without confirmation prompt                    |
 | `synapse doctor`                     | Run built-in AI instruction checks for the current project                 |
 | `synapse doctor --yes`               | Scaffold default editable checks in `.synapse/checks` on first run         |
+| `synapse doctor --repo`              | Also check repo conventions: pnpm, one lockfile, `master`, JSON over YAML, `$schema`, unchanged migrations |
+| `synapse doctor --json`              | Print findings as JSON for scripts (never prompts or scaffolds)            |
 | `synapse add <path>`                 | Add a file or directory to source storage, defaulting to the project scope |
 | `synapse add <path> --shared`        | Add a file or directory to the shared source root                          |
 | `synapse add <path> --scope <x>`     | Add a file or directory to a specific scope or scope combination           |
@@ -278,6 +280,29 @@ With `--all --json`, `projects` lists each registered project (`{ "project", "sc
 - `synapse doctor` runs built-in checks for AI instruction files like `AGENTS.md`, `CLAUDE.md`, and `.cursor/rules/*`
 - On first run, `synapse doctor --yes` scaffolds editable check files in `.synapse/checks/`
 - If `.synapse/checks/` exists, Synapse runs those custom checks instead of the built-in defaults
+- `synapse doctor` exits 1 when any finding is an error, so it can gate CI; `--json` prints `{ "ok", "findings" }` instead of the list
+
+### Repo checks
+
+`synapse doctor --repo` adds checks for the conventions below, on the whole git repository that holds the project. Each broken rule is an error, and file paths are relative to the repository root:
+
+| Code | Fails when |
+| --- | --- |
+| `package-manager` | `package.json` at the root has no `packageManager`, or it isn't `pnpm@<version>` |
+| `lockfile` | A `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `bun.lock` or `bun.lockb` is in the repo |
+| `default-branch` | The default branch isn't `master`. Read from the GitHub Actions event, else from `origin/HEAD`; skipped when neither is known |
+| `yaml` | A `.yml` or `.yaml` file is in the repo, except files their tools require in YAML: anything under `.github/`, `action.yml`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.yarnrc.yml`, Docker Compose files and `openai.yaml` |
+| `json-schema` | A `.json` or `.jsonc` file at the root has no `"$schema"` key, except `package.json`, `package-lock.json`, `tsconfig*.json`, `jsconfig*.json`, `.synapse.json` and `.mcp.json` |
+| `migration-changed` | A file under a `migrations/` folder that was already on the base branch is changed or deleted. Drizzle's `meta/_journal.json`, Payload's `migrations/index.ts` and Prisma's `migration_lock.toml` are skipped, since their tools rewrite them for every new migration |
+| `migration-base` | In a GitHub Actions pull request, the branch's starting point on `origin/<base>` can't be found, so migrations weren't compared |
+
+Migrations are compared with where the branch left the base: `GITHUB_BASE_REF` in a pull request, else the default branch, both read from `origin`. CI needs the history for that, such as `actions/checkout` with `fetch-depth: 0`. Uncommitted changes count too, so a local run catches an edit before it is committed.
+
+To skip a file on purpose, list a glob for it in `.synapse.json`:
+
+```json
+{ "doctor": { "initialized": true, "ignore": ["packages/templates/**/*.yml"] } }
+```
 
 ## Use Cases
 
