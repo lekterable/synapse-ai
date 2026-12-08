@@ -12,7 +12,6 @@ import type { DoctorFinding } from './doctor'
 const PACKAGE_MANAGER = 'pnpm'
 const DEFAULT_BRANCH = 'master'
 
-// Lockfiles of package managers other than pnpm.
 const OTHER_LOCKFILES = [
   'package-lock.json',
   'npm-shrinkwrap.json',
@@ -75,8 +74,10 @@ const createGit =
     return result.status === 0 ? result.stdout.trim() : undefined
   }
 
-const lines = (output: string | undefined): string[] =>
-  (output ?? '').split('\n').filter((line) => line !== '')
+// Paths come NUL-separated (`-z`), since git quotes non-ASCII and other
+// special characters in its line output.
+const paths = (output: string | undefined): string[] =>
+  (output ?? '').split('\0').filter((path) => path !== '')
 
 const matches = (file: string, patterns: string[]): boolean =>
   patterns.some((pattern) => minimatch(file, pattern, { dot: true }))
@@ -151,7 +152,6 @@ const checkJsonSchema = (root: string, files: string[]): DoctorFinding[] =>
       ),
     )
 
-// The default branch from the GitHub Actions event, or from origin/HEAD.
 const readDefaultBranch = (git: Git): string | undefined => {
   const eventPath = process.env.GITHUB_EVENT_PATH
   if (eventPath && existsSync(eventPath)) {
@@ -206,12 +206,12 @@ const checkMigrations = (
   }
 
   const isMigration = (file: string): boolean =>
-    minimatch(file, MIGRATION, { dot: true }) &&
-    !matches(file, MIGRATION_INDEXES)
-
-  return lines(
+    matches(file, [MIGRATION]) && !matches(file, MIGRATION_INDEXES)
+  // With -z, --name-status prints each status and its path as two fields.
+  const fields = paths(
     git([
       'diff',
+      '-z',
       '--no-renames',
       '--name-status',
       '--diff-filter=MD',
@@ -219,9 +219,17 @@ const checkMigrations = (
       '--',
     ]),
   )
-    .map((line) => line.split('\t'))
-    .filter(([, file]) => file !== undefined && isMigration(file))
-    .map(([status, file]) =>
+  const changes = Array.from(
+    { length: Math.floor(fields.length / 2) },
+    (_, index) => ({
+      status: fields[index * 2] ?? '',
+      file: fields[index * 2 + 1] ?? '',
+    }),
+  )
+
+  return changes
+    .filter(({ file }) => isMigration(file))
+    .map(({ status, file }) =>
       error(
         'migration-changed',
         `Migration already on ${branch} was ${status === 'D' ? 'deleted' : 'changed'}`,
@@ -247,8 +255,8 @@ export const runRepoChecks = (
   }
 
   const git = createGit(root)
-  const files = lines(
-    git(['ls-files', '--cached', '--others', '--exclude-standard']),
+  const files = paths(
+    git(['ls-files', '-z', '--cached', '--others', '--exclude-standard']),
   ).filter((file) => existsSync(join(root, file)))
   const defaultBranch = readDefaultBranch(git)
 

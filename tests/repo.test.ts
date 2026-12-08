@@ -1,19 +1,15 @@
 import { spawnSync } from 'node:child_process'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
-import { describe, expect, it, onTestFinished } from 'vitest'
-
-const cliPath = join(process.cwd(), 'dist', 'cli.js')
+import { mkdir, realpath, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { runCli, tempDir, writeText } from './helpers'
 
 type Finding = { level: string; code: string; file?: string }
 
 // No GitHub Actions variables leak in from CI, so each test sets its own.
-const cleanEnv = (home: string, extra: Record<string, string>) => ({
-  ...Object.fromEntries(
-    Object.entries(process.env).filter(([key]) => !key.startsWith('GITHUB_')),
-  ),
-  HOME: home,
+const cleanEnv = (extra: Record<string, string>) => ({
+  GITHUB_BASE_REF: '',
+  GITHUB_EVENT_PATH: '',
   GIT_AUTHOR_NAME: 'Test',
   GIT_AUTHOR_EMAIL: 'test@example.com',
   GIT_COMMITTER_NAME: 'Test',
@@ -24,8 +20,7 @@ const cleanEnv = (home: string, extra: Record<string, string>) => ({
 // A repo with an origin whose default branch is `branch`, holding `files`
 // as its first commit, initialized as a Synapse project.
 const createRepo = async (files: Record<string, string>, branch = 'master') => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'synapse-repo-')))
-  onTestFinished(() => rm(root, { recursive: true, force: true }))
+  const root = await realpath(await tempDir('synapse-repo-'))
   const home = join(root, 'home')
   const origin = join(root, 'origin.git')
   const repo = join(root, 'repo')
@@ -36,22 +31,19 @@ const createRepo = async (files: Record<string, string>, branch = 'master') => {
     const result = spawnSync('git', args, {
       cwd: repo,
       encoding: 'utf-8',
-      env: cleanEnv(home, {}),
+      env: { ...process.env, HOME: home, ...cleanEnv({}) },
     })
     expect(result.status, result.stderr).toBe(0)
   }
   const write = (contents: Record<string, string>) =>
     Promise.all(
-      Object.entries(contents).map(async ([file, content]) => {
-        await mkdir(dirname(join(repo, file)), { recursive: true })
-        await writeFile(join(repo, file), content)
-      }),
+      Object.entries(contents).map(([file, content]) =>
+        writeText(join(repo, file), content),
+      ),
     )
   const doctor = (env: Record<string, string> = {}) => {
-    const result = spawnSync('node', [cliPath, 'doctor', '--repo', '--json'], {
-      cwd: repo,
-      encoding: 'utf-8',
-      env: cleanEnv(home, env),
+    const result = runCli(repo, home, ['doctor', '--repo', '--json'], {
+      env: cleanEnv(env),
     })
     const report = JSON.parse(result.stdout) as {
       ok: boolean
@@ -191,6 +183,20 @@ describe('doctor --repo', () => {
         ['migration-changed', 'db/migrations/0002_more.sql'],
       ],
     })
+  })
+
+  it('should check paths that git quotes', async () => {
+    const { doctor, write, git } = await createRepo({
+      'migrations/0001_zażółć.sql': 'create table a (id int);',
+      'dane/ustawienia-ä.yml': '',
+    })
+    git('checkout', '--quiet', '-b', 'feature')
+    await write({ 'migrations/0001_zażółć.sql': 'create table a (id bigint);' })
+
+    expect(doctor({ GITHUB_BASE_REF: 'master' }).findings).toEqual([
+      ['yaml', 'dane/ustawienia-ä.yml'],
+      ['migration-changed', 'migrations/0001_zażółć.sql'],
+    ])
   })
 
   it('should not flag a migration added and edited on the same branch', async () => {
