@@ -1,21 +1,16 @@
-import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import {
   lstat,
   mkdir,
-  mkdtemp,
   readdir,
   readFile,
   realpath,
   rm,
   symlink,
-  writeFile,
 } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
-import { describe, expect, it, onTestFinished } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import type {
   ConfigManager,
   GlobalConfig,
@@ -26,13 +21,16 @@ import {
   buildSyncPlan,
   detectConflicts,
 } from '../src/sync-engine'
-
-const cliPath = join(process.cwd(), 'dist', 'cli.js')
+import {
+  getProjectMetadataPath,
+  getSourceRoot,
+  runCli,
+  sha256,
+  tempDir,
+  writeText,
+} from './helpers'
 
 const SYNC_TIME = '2026-01-01T00:00:00.000Z'
-
-const sha256 = (value: string): string =>
-  createHash('sha256').update(value).digest('hex')
 
 const synced = (files: string[]): Record<string, string> =>
   Object.fromEntries(files.map((file) => [file, SYNC_TIME]))
@@ -40,12 +38,9 @@ const synced = (files: string[]): Record<string, string> =>
 type Sandbox = Awaited<ReturnType<typeof createSandbox>>
 
 const createSandbox = async () => {
-  const root = await realpath(
-    await mkdtemp(join(tmpdir(), 'synapse-status-test-')),
-  )
-  onTestFinished(() => rm(root, { recursive: true, force: true }))
+  const root = await realpath(await tempDir('synapse-status-test-'))
   const home = join(root, 'home')
-  const sourceRoot = join(home, '.synapse', 'source')
+  const sourceRoot = getSourceRoot(home)
   const backupRoot = join(home, '.synapse', 'backups')
   await Promise.all([
     mkdir(sourceRoot, { recursive: true }),
@@ -59,7 +54,7 @@ const createTestConfigManager = (
   sandbox: Sandbox,
   ignoredPatterns: string[] = [],
 ): ConfigManager => {
-  const metadataPath = join(projectRoot, '.synapse.json')
+  const metadataPath = getProjectMetadataPath(projectRoot)
   let globalConfig: GlobalConfig = {
     sourcePath: sandbox.sourceRoot,
     backupEnabled: true,
@@ -100,11 +95,6 @@ const createTestConfigManager = (
   }
 }
 
-const writeText = async (filePath: string, content: string): Promise<void> => {
-  await mkdir(dirname(filePath), { recursive: true })
-  await writeFile(filePath, content, 'utf-8')
-}
-
 const writeGlobalConfig = async (
   home: string,
   projects: string[],
@@ -112,7 +102,7 @@ const writeGlobalConfig = async (
   writeText(
     join(home, '.config', 'synapse', 'config.json'),
     `${JSON.stringify({
-      sourcePath: join(home, '.synapse', 'source'),
+      sourcePath: getSourceRoot(home),
       backupEnabled: true,
       backupPath: join(home, '.synapse', 'backups'),
       ignoredPatterns: [],
@@ -125,27 +115,9 @@ const writeProjectMetadata = async (
   metadata: Partial<ProjectMetadata>,
 ): Promise<void> =>
   writeText(
-    join(projectRoot, '.synapse.json'),
+    getProjectMetadataPath(projectRoot),
     `${JSON.stringify({ version: 1, syncedFiles: {}, fileHashes: {}, ...metadata })}\n`,
   )
-
-const runCli = (
-  cwd: string,
-  home: string,
-  args: string[],
-  extraEnv: Record<string, string> = {},
-) =>
-  spawnSync('node', [cliPath, ...args], {
-    cwd,
-    encoding: 'utf-8',
-    env: {
-      ...process.env,
-      HOME: home,
-      COLUMNS: '200',
-      LINES: '40',
-      ...extraEnv,
-    },
-  })
 
 describe('removed-in-source orphans', () => {
   it('should detect removed-in-source, back up and remove unmodified files, and prune metadata', async () => {
@@ -647,31 +619,22 @@ const setupAllProjects = async () => {
 }
 
 describe('status --check --all --json', () => {
-  it('should exit 0 with status --check when all files are in sync', async () => {
-    const sandbox = await createSandbox()
-    const projectRoot = join(sandbox.root, 'project')
-    const content = 'shared-rules\n'
-    await writeText(join(sandbox.sourceRoot, 'AGENTS.md'), content)
-    await writeText(join(projectRoot, 'AGENTS.md'), content)
-    await writeGlobalConfig(sandbox.home, [projectRoot])
-    await writeProjectMetadata(projectRoot, {
-      syncedFiles: synced(['AGENTS.md']),
-      fileHashes: { 'AGENTS.md': sha256(content) },
-    })
-
-    const result = runCli(projectRoot, sandbox.home, ['status', '--check'])
-    expect(result.status).toBe(0)
-    expect(stripVTControlCharacters(result.stdout)).toContain('AGENTS.md')
-  })
-
   it.each([
-    ['out-of-sync', 'changed-local\n', 'original\n', true, '⚠'],
-    ['missing', undefined, 'original\n', true, '✗'],
-    ['new', 'untracked\n', 'untracked\n', false, '➕'],
-    ['removed-in-source', 'orphan\n', undefined, true, '− removed in source'],
+    ['in-sync', 0, 'shared\n', 'shared\n', true, 'AGENTS.md'],
+    ['out-of-sync', 1, 'changed-local\n', 'original\n', true, '⚠'],
+    ['missing', 1, undefined, 'original\n', true, '✗'],
+    ['new', 1, 'untracked\n', 'untracked\n', false, '➕'],
+    [
+      'removed-in-source',
+      1,
+      'orphan\n',
+      undefined,
+      true,
+      '− removed in source',
+    ],
   ])(
-    'should exit 1 with status --check when a file is %s',
-    async (_, projectContent, sourceContent, hasMetadata, expectedText) => {
+    'should report a %s file with exit %i under status --check',
+    async (_, exitCode, projectContent, sourceContent, hasMetadata, expectedText) => {
       const sandbox = await createSandbox()
       const projectRoot = join(sandbox.root, 'project')
       await mkdir(projectRoot, { recursive: true })
@@ -695,7 +658,7 @@ describe('status --check --all --json', () => {
       )
 
       const result = runCli(projectRoot, sandbox.home, ['status', '--check'])
-      expect(result.status).toBe(1)
+      expect(result.status).toBe(exitCode)
       expect(stripVTControlCharacters(result.stdout)).toContain(expectedText)
     },
   )
@@ -713,7 +676,7 @@ describe('status --check --all --json', () => {
     })
 
     const inSync = runCli(projectRoot, sandbox.home, ['status', '--json'], {
-      FORCE_COLOR: '1',
+      env: { FORCE_COLOR: '1' },
     })
     expect(inSync.status).toBe(0)
     expect(inSync.stdout).toBe(stripVTControlCharacters(inSync.stdout))
@@ -774,7 +737,7 @@ describe('status --check --all --json', () => {
       scratch,
       sandbox.home,
       ['status', '--all', '--check', '--json'],
-      { FORCE_COLOR: '1' },
+      { env: { FORCE_COLOR: '1' } },
     )
     expect(allJson.status).toBe(1)
     expect(allJson.stdout).toBe(stripVTControlCharacters(allJson.stdout))

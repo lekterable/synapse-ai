@@ -1,17 +1,14 @@
-import { spawnSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
-import { describe, expect, it, onTestFinished } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import {
   blockSources,
   findBlocks,
   replaceBlocks,
   scopedBlockSources,
 } from '../src/blocks'
-
-const cliPath = join(process.cwd(), 'dist', 'cli.js')
+import { runCli, tempDir } from './helpers'
 
 const doc = (body: string): string =>
   `# Agent guide\n\nRepo notes.\n\n<!-- synapse:conventions -->\n${body}\n<!-- /synapse:conventions -->\n\n## Repo only\n`
@@ -29,8 +26,7 @@ describe('blocks', () => {
   })
 
   it('should report drift from a projects.yaml list, sync it, and exit 0 once in sync', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'synapse-blocks-'))
-    onTestFinished(() => rm(root, { recursive: true, force: true }))
+    const root = await tempDir('synapse-blocks-')
     const home = join(root, 'home')
     await mkdir(join(home, '.synapse', 'source', 'blocks'), { recursive: true })
     await writeFile(
@@ -53,10 +49,8 @@ describe('blocks', () => {
       `root: ${join(root, 'projects')}\nrepos:\n  me/app: null\n  me/lib: null\n  me/missing: null\n`,
     )
     const run = (...args: string[]) =>
-      spawnSync('node', [cliPath, 'blocks', ...args, '--repos', repos], {
-        cwd: root,
-        encoding: 'utf-8',
-        env: { ...process.env, HOME: home, NO_COLOR: '1' },
+      runCli(root, home, ['blocks', ...args, '--repos', repos], {
+        env: { NO_COLOR: '1' },
       })
 
     const before = run('check')
@@ -70,8 +64,7 @@ describe('blocks', () => {
     expect(run('check').status).toBe(0)
   })
   it('should stack shared and matching scoped parts, broadest scope first, skipping empty ones', async () => {
-    const source = await mkdtemp(join(tmpdir(), 'synapse-block-source-'))
-    onTestFinished(() => rm(source, { recursive: true, force: true }))
+    const source = await tempDir('synapse-block-source-')
     const part = async (path: string, text: string) => {
       await mkdir(join(source, path, '..'), { recursive: true })
       await writeFile(join(source, path), text)
@@ -91,8 +84,7 @@ describe('blocks', () => {
   })
 
   it('should leave out a block whose scoped parts are all empty from the scoped parts', async () => {
-    const source = await mkdtemp(join(tmpdir(), 'synapse-block-source-'))
-    onTestFinished(() => rm(source, { recursive: true, force: true }))
+    const source = await tempDir('synapse-block-source-')
     await mkdir(join(source, 'scopes', 'react', 'blocks'), { recursive: true })
     await writeFile(join(source, 'scopes', 'react', 'blocks', 'empty.md'), '\n')
     await writeFile(
@@ -104,8 +96,7 @@ describe('blocks', () => {
   })
 
   it('should sync each repo with its own scope and treat an unreadable scope as none', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'synapse-blocks-'))
-    onTestFinished(() => rm(root, { recursive: true, force: true }))
+    const root = await tempDir('synapse-blocks-')
     const home = join(root, 'home')
     const source = join(home, '.synapse', 'source')
     await mkdir(join(source, 'blocks'), { recursive: true })
@@ -148,11 +139,7 @@ describe('blocks', () => {
       `root: ${join(root, 'projects')}\nrepos:\n  app: null\n  lib: null\n  broken: null\n`,
     )
     const run = (...args: string[]) =>
-      spawnSync('node', [cliPath, 'blocks', ...args], {
-        cwd: root,
-        encoding: 'utf-8',
-        env: { ...process.env, HOME: home, NO_COLOR: '1' },
-      })
+      runCli(root, home, ['blocks', ...args], { env: { NO_COLOR: '1' } })
 
     expect(run('sync', '--repos', repos).status).toBe(0)
     expect(await readFile(join(app, 'AGENTS.md'), 'utf8')).toBe(
@@ -166,8 +153,7 @@ describe('blocks', () => {
   })
 
   it('should pull the shared part of a block with scoped parts and refuse an edited scoped part', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'synapse-blocks-'))
-    onTestFinished(() => rm(root, { recursive: true, force: true }))
+    const root = await tempDir('synapse-blocks-')
     const home = join(root, 'home')
     const source = join(home, '.synapse', 'source')
     await mkdir(join(source, 'blocks'), { recursive: true })
@@ -190,11 +176,7 @@ describe('blocks', () => {
     )
     const file = join(app, 'AGENTS.md')
     const pull = () =>
-      spawnSync('node', [cliPath, 'blocks', 'pull', file], {
-        cwd: root,
-        encoding: 'utf-8',
-        env: { ...process.env, HOME: home, NO_COLOR: '1' },
-      })
+      runCli(root, home, ['blocks', 'pull', file], { env: { NO_COLOR: '1' } })
     const shared = () =>
       readFile(join(source, 'blocks', 'conventions.md'), 'utf8')
 
@@ -217,8 +199,7 @@ describe('blocks', () => {
   ])(
     'should skip a block of only scoped parts on pull, with %s',
     async (_, existing) => {
-      const root = await mkdtemp(join(tmpdir(), 'synapse-blocks-'))
-      onTestFinished(() => rm(root, { recursive: true, force: true }))
+      const root = await tempDir('synapse-blocks-')
       const home = join(root, 'home')
       const source = join(home, '.synapse', 'source')
       await mkdir(join(source, 'scopes', 'react', 'blocks'), {
@@ -246,14 +227,11 @@ describe('blocks', () => {
       )
       await writeFile(join(app, 'AGENTS.md'), doc('react rules'))
 
-      const pull = spawnSync(
-        'node',
-        [cliPath, 'blocks', 'pull', join(app, 'AGENTS.md')],
-        {
-          cwd: root,
-          encoding: 'utf-8',
-          env: { ...process.env, HOME: home, NO_COLOR: '1' },
-        },
+      const pull = runCli(
+        root,
+        home,
+        ['blocks', 'pull', join(app, 'AGENTS.md')],
+        { env: { NO_COLOR: '1' } },
       )
 
       expect(pull.status).toBe(0)
@@ -265,8 +243,7 @@ describe('blocks', () => {
   )
 
   it('should report which repo carries each block, as a table or JSON', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'synapse-blocks-'))
-    onTestFinished(() => rm(root, { recursive: true, force: true }))
+    const root = await tempDir('synapse-blocks-')
     const home = join(root, 'home')
     const source = join(home, '.synapse', 'source')
     await mkdir(join(source, 'blocks'), { recursive: true })
@@ -294,15 +271,9 @@ describe('blocks', () => {
       `root: ${join(root, 'projects')}\nrepos:\n  app: null\n  lib: null\n  bare: null\n  gone: null\n`,
     )
     const run = (...args: string[]) =>
-      spawnSync(
-        'node',
-        [cliPath, 'blocks', 'report', '--repos', repos, ...args],
-        {
-          cwd: root,
-          encoding: 'utf-8',
-          env: { ...process.env, HOME: home, NO_COLOR: '1' },
-        },
-      )
+      runCli(root, home, ['blocks', 'report', '--repos', repos, ...args], {
+        env: { NO_COLOR: '1' },
+      })
 
     const json = run('--json')
     expect(json.status).toBe(0)
@@ -338,8 +309,7 @@ describe('blocks', () => {
   })
 
   it('should output JSON without ANSI and preserve exit code 1 on drift for blocks check --json', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'synapse-blocks-'))
-    onTestFinished(() => rm(root, { recursive: true, force: true }))
+    const root = await tempDir('synapse-blocks-')
     const home = join(root, 'home')
     await mkdir(join(home, '.synapse', 'source', 'blocks'), { recursive: true })
     await writeFile(
@@ -363,10 +333,8 @@ describe('blocks', () => {
       `root: ${join(root, 'projects')}\nrepos:\n  app: null\n  lib: null\n  missing: null\n`,
     )
     const run = (...args: string[]) =>
-      spawnSync('node', [cliPath, 'blocks', ...args, '--repos', repos], {
-        cwd: root,
-        encoding: 'utf-8',
-        env: { ...process.env, HOME: home, FORCE_COLOR: '1' },
+      runCli(root, home, ['blocks', ...args, '--repos', repos], {
+        env: { FORCE_COLOR: '1' },
       })
 
     const before = run('check', '--json')
