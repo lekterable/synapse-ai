@@ -5,10 +5,6 @@ import { minimatch } from 'minimatch'
 import { z } from 'zod'
 import type { DoctorFinding } from './doctor'
 
-// The repo conventions `synapse doctor --repo` holds: pnpm, one lockfile, a
-// `master` default branch, JSON config with `$schema` instead of YAML, and
-// migrations that never change once they reach the default branch.
-
 const PACKAGE_MANAGER = 'pnpm'
 const DEFAULT_BRANCH = 'master'
 
@@ -70,7 +66,12 @@ const readJson = (path: string): unknown => {
 const createGit =
   (cwd: string): Git =>
   (args) => {
-    const result = spawnSync('git', args, { cwd, encoding: 'utf-8' })
+    const result = spawnSync('git', args, {
+      cwd,
+      encoding: 'utf-8',
+      // The default 1 MiB cuts off file lists in large repos.
+      maxBuffer: Number.POSITIVE_INFINITY,
+    })
     return result.status === 0 ? result.stdout.trim() : undefined
   }
 
@@ -181,10 +182,9 @@ const checkDefaultBranch = (branch: string | undefined): DoctorFinding[] =>
         ),
       ]
 
-// Migrations are compared with where this branch left the base: the branch a
-// pull request merges into in GitHub Actions, else the default branch, both
-// read from origin. A file there that this branch changed or deleted had
-// already shipped.
+// Compares with where this branch left the base on origin (the pull request's
+// base in GitHub Actions, else the default branch): a migration there that
+// this branch changed or deleted had already shipped.
 const checkMigrations = (
   git: Git,
   defaultBranch: string | undefined,

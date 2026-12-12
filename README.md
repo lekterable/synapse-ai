@@ -280,7 +280,7 @@ With `--all --json`, `projects` lists each registered project (`{ "project", "sc
 - `synapse doctor` runs built-in checks for AI instruction files like `AGENTS.md`, `CLAUDE.md`, and `.cursor/rules/*`
 - On first run, `synapse doctor --yes` scaffolds editable check files in `.synapse/checks/`
 - If `.synapse/checks/` exists, Synapse runs those custom checks instead of the built-in defaults
-- `synapse doctor` exits 1 when any finding is an error, so it can gate CI; `--json` prints `{ "ok", "findings" }` instead of the list
+- `synapse doctor` exits 1 when any finding is an error, so it can gate CI; `--json` prints `{ "ok", "findings" }` instead of the list, where each finding is `{ "level": "error" | "warning" | "info", "code", "file"?, "message", "fix"? }`
 
 ### Repo checks
 

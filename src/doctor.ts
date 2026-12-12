@@ -360,9 +360,7 @@ export const markDoctorInitialized = (
   configManager: ConfigManager,
 ): ProjectMetadata => {
   configManager.setProjectMetadata({
-    doctor: {
-      initialized: true,
-    },
+    doctor: { ...configManager.getProjectMetadata().doctor, initialized: true },
   })
 
   return configManager.getProjectMetadata()

@@ -19,7 +19,11 @@ const cleanEnv = (extra: Record<string, string>) => ({
 
 // A repo with an origin whose default branch is `branch`, holding `files`
 // as its first commit, initialized as a Synapse project.
-const createRepo = async (files: Record<string, string>, branch = 'master') => {
+const createRepo = async (
+  files: Record<string, string>,
+  branch = 'master',
+  doctorConfig: Record<string, unknown> = { initialized: true },
+) => {
   const root = await realpath(await tempDir('synapse-repo-'))
   const home = join(root, 'home')
   const origin = join(root, 'origin.git')
@@ -73,7 +77,7 @@ const createRepo = async (files: Record<string, string>, branch = 'master') => {
       version: 1,
       syncedFiles: {},
       fileHashes: {},
-      doctor: { initialized: true },
+      doctor: doctorConfig,
     }),
     ...files,
   })
@@ -83,7 +87,10 @@ const createRepo = async (files: Record<string, string>, branch = 'master') => {
   git('push', '--quiet', 'origin', branch)
   git('remote', 'set-head', 'origin', branch)
 
-  return { root, git, write, doctor }
+  const cli = (args: string[]) =>
+    runCli(repo, home, args, { env: cleanEnv({}) })
+
+  return { root, git, write, doctor, cli }
 }
 
 const PACKAGE = JSON.stringify({ packageManager: 'pnpm@12.0.0' })
@@ -128,17 +135,14 @@ describe('doctor --repo', () => {
     })
   })
 
-  it('should skip files listed in doctor.ignore', async () => {
-    const { doctor } = await createRepo({
-      '.synapse.json': JSON.stringify({
-        version: 1,
-        syncedFiles: {},
-        fileHashes: {},
-        doctor: { initialized: true, ignore: ['templates/**'] },
-      }),
-      'templates/workflow.yml': '',
-    })
+  it('should skip files listed in doctor.ignore, also after the first run', async () => {
+    const { doctor, cli } = await createRepo(
+      { 'templates/workflow.yml': '' },
+      'master',
+      { initialized: false, ignore: ['templates/**'] },
+    )
 
+    expect(cli(['doctor', '--yes']).status).toBe(0)
     expect(doctor().findings).toEqual([])
   })
 
