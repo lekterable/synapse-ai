@@ -144,22 +144,19 @@ describe('doctor --repo', () => {
   })
 
   it('should check every file in a repo whose file list is over 1 MiB', async () => {
-    const { root, doctor } = await createRepo({
+    const { write, doctor } = await createRepo({
       'package.json': PACKAGE,
       'yarn.lock': '',
     })
-    // Index entries alone make `git ls-files` print over 1 MiB.
-    const emptyBlob = 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391'
-    const entries = Array.from(
-      { length: 5000 },
-      (_, index) => `100644 ${emptyBlob}\tdeep/${'x'.repeat(240)}-${index}\n`,
-    ).join('')
-    const staged = spawnSync('git', ['update-index', '--index-info'], {
-      cwd: join(root, 'repo'),
-      input: entries,
-      encoding: 'utf-8',
-    })
-    expect(staged.status, staged.stderr).toBe(0)
+    // 5000 long names make `git ls-files` print over 1 MiB.
+    await write(
+      Object.fromEntries(
+        Array.from({ length: 5000 }, (_, index) => [
+          `deep/${'x'.repeat(240)}-${index}.txt`,
+          '',
+        ]),
+      ),
+    )
 
     expect(doctor().findings).toEqual([['lockfile', 'yarn.lock']])
   })
