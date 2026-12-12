@@ -1,3 +1,21 @@
+# 1.9.0
+
+## Features
+
+- add repo convention and migration checks (#22) 37b40354
+- add orphan cleanup and status flags (#20) 1081cc87
+- add a report and fix the symlink-sync follow-ups (#15) ab7eebde
+
+## Misc
+
+- share cli and sandbox helpers across test files (#23) 534357b9
+- drop code conventions that lint already holds (#21) 5553505e
+- lint commit messages at commit time (#19) 9da7c989
+- sync the shared code conventions block (#18) dcbccc67
+- derive conflicts from the plan reason (#17) 89970ecd
+- share the code conventions and bump perfekt (#16) 647fb242
+- keep the last-sync test passing across UTC midnight (#14) 99fbe7b3
+
 # 1.8.0
 
 ## Features
