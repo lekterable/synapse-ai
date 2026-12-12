@@ -89,6 +89,9 @@ const error = (
   file?: string,
 ): DoctorFinding => ({ level: 'error', code, file, message, fix })
 
+const orIgnore = (reason: string): string =>
+  `or list it in doctor.ignore in .synapse.json if its tool ${reason}`
+
 const checkPackageManager = (root: string): DoctorFinding[] => {
   const path = join(root, 'package.json')
   if (!existsSync(path)) {
@@ -104,7 +107,7 @@ const checkPackageManager = (root: string): DoctorFinding[] => {
         error(
           'package-manager',
           `package.json sets packageManager to ${packageManager ?? 'nothing'}, not ${PACKAGE_MANAGER}`,
-          `Run corepack use ${PACKAGE_MANAGER}@latest, which sets "packageManager" in package.json`,
+          `Run npm pkg set packageManager=${PACKAGE_MANAGER}@$(${PACKAGE_MANAGER} -v)`,
           'package.json',
         ),
       ]
@@ -117,7 +120,7 @@ const checkLockfiles = (files: string[]): DoctorFinding[] =>
       error(
         'lockfile',
         `${basename(file)} is another package manager's lockfile`,
-        `Run ${PACKAGE_MANAGER} import to carry its versions into pnpm-lock.yaml (npm and Yarn lockfiles), then delete it and run ${PACKAGE_MANAGER} install`,
+        `Delete it and run ${PACKAGE_MANAGER} install; with no pnpm-lock.yaml yet, run ${PACKAGE_MANAGER} import first to keep its versions`,
         file,
       ),
     )
@@ -129,7 +132,7 @@ const checkYaml = (files: string[]): DoctorFinding[] =>
       error(
         'yaml',
         'YAML config or data file',
-        'Write it as JSON with a $schema, or list it in doctor.ignore in .synapse.json if its tool requires YAML',
+        `Write it as JSON with a $schema, ${orIgnore('requires YAML')}`,
         file,
       ),
     )
@@ -147,7 +150,7 @@ const checkJsonSchema = (root: string, files: string[]): DoctorFinding[] =>
       error(
         'json-schema',
         'JSON config file without a $schema',
-        'Add a "$schema" key that points at its JSON Schema, or list it in doctor.ignore in .synapse.json if its tool owns the format',
+        `Add a "$schema" key that points at its JSON Schema, ${orIgnore('owns the format')}`,
         file,
       ),
     )
@@ -174,7 +177,7 @@ const checkDefaultBranch = (branch: string | undefined): DoctorFinding[] =>
         error(
           'default-branch',
           `The default branch is ${branch}, not ${DEFAULT_BRANCH}`,
-          `Rename it: gh api -X POST repos/{owner}/{repo}/branches/${branch}/rename -f new_name=${DEFAULT_BRANCH}`,
+          `Rename it with gh api -X POST repos/{owner}/{repo}/branches/${branch}/rename -f new_name=${DEFAULT_BRANCH}, then run git fetch origin && git remote set-head origin -a`,
         ),
       ]
 
