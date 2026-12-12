@@ -18,10 +18,11 @@ Before pushing, run `pnpm verify` (`perfekt ci` on a clean checkout of HEAD).
 - Spell names out: `config`, not `cfg`; `button`, not `btn`.
 - Use small direct exports. Name files and packages with one plain word that says what it does; use more only when one would be unclear.
 - Use pnpm (with Turborepo in monorepos). The default branch is `master`.
-- Use a library where custom code is risky: CLI parsing, escaping, frontmatter, schema validation. Add no new abstraction without two real callers.
+- Use a library where custom code is risky: CLI parsing, escaping, frontmatter, schema validation, Markdown and HTML parsing. Add no new abstraction without two real callers.
 - Before writing a file, open the one that already does the same job in this repo and copy its shape, names and order. If two such files disagree, say so instead of picking one.
 - Validate outside data (files, API responses, env, child process output) once at the boundary with a schema, then trust the types inside.
 - Before matching text, settle its form: a format we define has one exact form, and near misses fail with a message that shows it; for natural language, collect real samples that should and shouldn't match first.
+- A safety guard fails closed: read raw input and over-refuse instead of skipping what it can't parse, and state in its header what it catches and leaves to review.
 - Write our own config and data files as JSON with a `$schema`, never YAML. Files a tool requires in YAML, such as GitHub workflows, are the exception.
 - Give every CLI `--help`, `--json` output for scripts and a non-zero exit on failure. Never print secrets. Update `--help` and the README in the same change.
 
