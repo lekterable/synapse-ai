@@ -45,10 +45,10 @@ const createRepo = async (
         writeText(join(repo, file), content),
       ),
     )
+  const cli = (args: string[], env: Record<string, string> = {}) =>
+    runCli(repo, home, args, { env: cleanEnv(env) })
   const doctor = (env: Record<string, string> = {}) => {
-    const result = runCli(repo, home, ['doctor', '--repo', '--json'], {
-      env: cleanEnv(env),
-    })
+    const result = cli(['doctor', '--repo', '--json'], env)
     const report = JSON.parse(result.stdout) as {
       ok: boolean
       findings: Finding[]
@@ -86,9 +86,6 @@ const createRepo = async (
   git('remote', 'add', 'origin', origin)
   git('push', '--quiet', 'origin', branch)
   git('remote', 'set-head', 'origin', branch)
-
-  const cli = (args: string[]) =>
-    runCli(repo, home, args, { env: cleanEnv({}) })
 
   return { root, git, write, doctor, cli }
 }
@@ -144,6 +141,27 @@ describe('doctor --repo', () => {
 
     expect(cli(['doctor', '--yes']).status).toBe(0)
     expect(doctor().findings).toEqual([])
+  })
+
+  it('should check every file in a repo whose file list is over 1 MiB', async () => {
+    const { root, doctor } = await createRepo({
+      'package.json': PACKAGE,
+      'yarn.lock': '',
+    })
+    // Index entries alone make `git ls-files` print over 1 MiB.
+    const emptyBlob = 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391'
+    const entries = Array.from(
+      { length: 5000 },
+      (_, index) => `100644 ${emptyBlob}\tdeep/${'x'.repeat(240)}-${index}\n`,
+    ).join('')
+    const staged = spawnSync('git', ['update-index', '--index-info'], {
+      cwd: join(root, 'repo'),
+      input: entries,
+      encoding: 'utf-8',
+    })
+    expect(staged.status, staged.stderr).toBe(0)
+
+    expect(doctor().findings).toEqual([['lockfile', 'yarn.lock']])
   })
 
   it.each([
