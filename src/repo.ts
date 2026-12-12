@@ -106,7 +106,7 @@ const checkPackageManager = (root: string): DoctorFinding[] => {
     : [
         error(
           'package-manager',
-          `package.json sets packageManager to ${packageManager ?? 'nothing'}, not ${PACKAGE_MANAGER}`,
+          `package.json sets packageManager to ${packageManager ?? 'nothing'}, not ${PACKAGE_MANAGER}@<version>`,
           `Run npm pkg set packageManager=${PACKAGE_MANAGER}@$(npm view ${PACKAGE_MANAGER} version)`,
           'package.json',
         ),
