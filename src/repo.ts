@@ -104,7 +104,7 @@ const checkPackageManager = (root: string): DoctorFinding[] => {
         error(
           'package-manager',
           `package.json sets packageManager to ${packageManager ?? 'nothing'}, not ${PACKAGE_MANAGER}`,
-          `Set "packageManager": "${PACKAGE_MANAGER}@<version>" in package.json`,
+          `Run corepack use ${PACKAGE_MANAGER}@latest, which sets "packageManager" in package.json`,
           'package.json',
         ),
       ]
@@ -117,7 +117,7 @@ const checkLockfiles = (files: string[]): DoctorFinding[] =>
       error(
         'lockfile',
         `${basename(file)} is another package manager's lockfile`,
-        `Delete it and install with ${PACKAGE_MANAGER}`,
+        `Run ${PACKAGE_MANAGER} import to carry its versions into pnpm-lock.yaml (npm and Yarn lockfiles), then delete it and run ${PACKAGE_MANAGER} install`,
         file,
       ),
     )
@@ -147,7 +147,7 @@ const checkJsonSchema = (root: string, files: string[]): DoctorFinding[] =>
       error(
         'json-schema',
         'JSON config file without a $schema',
-        'Add a "$schema" key that points at its JSON Schema',
+        'Add a "$schema" key that points at its JSON Schema, or list it in doctor.ignore in .synapse.json if its tool owns the format',
         file,
       ),
     )
@@ -174,7 +174,7 @@ const checkDefaultBranch = (branch: string | undefined): DoctorFinding[] =>
         error(
           'default-branch',
           `The default branch is ${branch}, not ${DEFAULT_BRANCH}`,
-          `Rename the default branch to ${DEFAULT_BRANCH}`,
+          `Rename it: gh api -X POST repos/{owner}/{repo}/branches/${branch}/rename -f new_name=${DEFAULT_BRANCH}`,
         ),
       ]
 

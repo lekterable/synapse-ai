@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { runCli, tempDir, writeText } from './helpers'
 
-type Finding = { level: string; code: string; file?: string }
+type Finding = { level: string; code: string; file?: string; fix?: string }
 
 // No GitHub Actions variables leak in from CI, so each test sets its own.
 const cleanEnv = (extra: Record<string, string>) => ({
@@ -49,12 +49,14 @@ const createRepo = async (files: Record<string, string>, branch = 'master') => {
       ok: boolean
       findings: Finding[]
     }
+    const errors = report.findings.filter(
+      (finding) => finding.level === 'error',
+    )
+    expect(errors.filter((finding) => !finding.fix)).toEqual([])
     return {
       status: result.status,
       ok: report.ok,
-      findings: report.findings
-        .filter((finding) => finding.level === 'error')
-        .map((finding) => [finding.code, finding.file ?? '']),
+      findings: errors.map((finding) => [finding.code, finding.file ?? '']),
     }
   }
 
