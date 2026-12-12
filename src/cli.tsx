@@ -23,7 +23,8 @@ const cli = meow(
 	  unlink           Remove current synapse project
 	  list             List registered synapse projects
 	  prune            Remove stale registered projects
-	  doctor           Run AI instruction checks for the current project
+	  doctor           Run AI instruction checks for the current project; exits 1
+	                   on any error finding
 	  add <path>       Add a project file or directory to source storage
 	  remove <path>    Remove a file or directory from source storage
 	  sync [file]      Sync tracked files or prune unmodified files removed from
@@ -50,7 +51,9 @@ const cli = meow(
 	  --repos <file>          blocks: repos from a projects.yaml-style list
 	  --check                 status: exit 1 if any active file is not in-sync or errors
 	  --all                   status: show all registered projects (cannot combine with --root)
-	  --json                  status, blocks check, blocks report: print JSON for scripts
+	  --json                  status, doctor, blocks check, blocks report: print JSON for scripts
+	  --repo                  doctor: also check repo conventions (pnpm, one lockfile,
+	                          master, JSON over YAML, $schema, unchanged migrations)
 
 	Examples
 	  $ synapse init
@@ -59,6 +62,7 @@ const cli = meow(
 	  $ synapse add AGENTS.md --shared
 	  $ synapse remove .cursor --root apps/web
 	  $ synapse doctor --yes
+	  $ synapse doctor --repo --json
 	  $ synapse sync
 	  $ synapse sync --root apps/web --strategy theirs --yes
 	  $ synapse status --check --all
@@ -113,6 +117,9 @@ const cli = meow(
       json: {
         type: 'boolean',
       },
+      repo: {
+        type: 'boolean',
+      },
     },
   },
 )
@@ -131,6 +138,7 @@ const parseCliFlags = (flags: Record<string, unknown>): CliFlags => {
     check: flags.check === true,
     all: flags.all === true,
     json: flags.json === true,
+    repo: flags.repo === true,
   }
 }
 

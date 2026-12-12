@@ -21,6 +21,7 @@ const ProjectMetadataSchema = z.object({
   doctor: z
     .object({
       initialized: z.boolean(),
+      ignore: z.array(z.string()).optional(),
     })
     .optional(),
 })

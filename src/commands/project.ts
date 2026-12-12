@@ -16,6 +16,7 @@ import {
   resolveInitProjectContext,
   resolveProjectContext,
 } from '../project-context'
+import { runRepoChecks } from '../repo'
 import { formatScopeForDisplay, validateScopeName } from '../source'
 import { print, showError, showSuccess, showWarning } from '../utils/output'
 import { confirm, renderLines } from '../utils/ui'
@@ -557,7 +558,8 @@ const doctorHandler: CommandHandler = async (input, flags) => {
     showError({
       problem: 'Too many arguments for doctor command',
       reason: 'The doctor command does not accept positional arguments',
-      solution: 'Usage: synapse doctor [--root <path>] [--yes]',
+      solution:
+        'Usage: synapse doctor [--root <path>] [--yes] [--repo] [--json]',
     })
     return
   }
@@ -569,11 +571,28 @@ const doctorHandler: CommandHandler = async (input, flags) => {
     return
   }
 
-  await setupDoctorChecks(context.projectRoot, context, flags.yes)
-  const findings = await runDoctorChecks(
-    context.projectRoot,
-    context.configManager.getProjectMetadata(),
-  )
+  // JSON output is for scripts, so it never prompts or scaffolds.
+  if (!flags.json) {
+    await setupDoctorChecks(context.projectRoot, context, flags.yes)
+  }
+  const metadata = context.configManager.getProjectMetadata()
+  const findings = [
+    ...(await runDoctorChecks(context.projectRoot, metadata)),
+    ...(flags.repo
+      ? runRepoChecks(context.projectRoot, metadata.doctor?.ignore ?? [])
+      : []),
+  ]
+  const ok = !findings.some((finding) => finding.level === 'error')
+
+  if (!ok) {
+    process.exitCode = 1
+  }
+
+  if (flags.json) {
+    print(JSON.stringify({ ok, findings }, undefined, 2))
+    return
+  }
+
   renderDoctorFindings(findings)
 }
 

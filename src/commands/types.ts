@@ -11,6 +11,7 @@ export type CliFlags = {
   check: boolean
   all: boolean
   json: boolean
+  repo: boolean
 }
 
 export type CommandHandler = (
