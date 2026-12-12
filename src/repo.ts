@@ -101,13 +101,13 @@ const checkPackageManager = (root: string): DoctorFinding[] => {
   const parsed = PackageJsonSchema.safeParse(readJson(path))
   const packageManager = parsed.success ? parsed.data.packageManager : undefined
 
-  return packageManager?.startsWith(`${PACKAGE_MANAGER}@`)
+  return new RegExp(`^${PACKAGE_MANAGER}@\\d`).test(packageManager ?? '')
     ? []
     : [
         error(
           'package-manager',
           `package.json sets packageManager to ${packageManager ?? 'nothing'}, not ${PACKAGE_MANAGER}`,
-          `Run npm pkg set packageManager=${PACKAGE_MANAGER}@$(${PACKAGE_MANAGER} -v)`,
+          `Run npm pkg set packageManager=${PACKAGE_MANAGER}@$(npm view ${PACKAGE_MANAGER} version)`,
           'package.json',
         ),
       ]

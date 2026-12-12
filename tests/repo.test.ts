@@ -106,7 +106,7 @@ describe('doctor --repo', () => {
 
   it('should flag each broken hygiene rule and exit 1', async () => {
     const { doctor } = await createRepo({
-      'package.json': '{}',
+      'package.json': JSON.stringify({ packageManager: 'pnpm@' }),
       'app/package-lock.json': '{}',
       'yarn.lock': '',
       'config.yml': '',
